@@ -43,7 +43,8 @@ class StationReadModel {
     }
 
     let emptyAtStation = 45;
-    let damagedLost = 6;
+    let damaged = 6;
+    let lost = 0;
     for (const row of cLedger) {
       if (row.movement_type === 'swap_1to1' || row.movement_type === 'return_received') {
         emptyAtStation += Number(row.qty_returned || 0);
@@ -52,8 +53,9 @@ class StationReadModel {
         emptyAtStation -= Number(row.qty_issued || 0);
       }
       if (row.movement_type === 'damaged') {
-        damagedLost += Number(row.qty_returned || 1);
-        emptyAtStation = Math.max(0, emptyAtStation - 1);
+        const quantity = Number(row.qty_returned || 1);
+        damaged += quantity;
+        emptyAtStation = Math.max(0, emptyAtStation - quantity);
       }
     }
 
@@ -64,11 +66,16 @@ class StationReadModel {
         emptyAtStation += Number(m.quantity);
       } else if (m.movement_type === 'empty_manual_sub') {
         emptyAtStation = Math.max(0, emptyAtStation - Number(m.quantity));
-      } else if (m.movement_type === 'damage' || m.movement_type === 'loss' || m.movement_type === 'container_damage') {
-        damagedLost += Number(m.quantity);
-        emptyAtStation = Math.max(0, emptyAtStation - Number(m.quantity));
+      } else if (m.movement_type === 'container_damage') {
+        damaged += Number(m.quantity);
+      } else if (m.movement_type === 'damage' || m.movement_type === 'loss') {
+        const product = pList.find(p => p.product_id === m.product_id);
+        if (product?.category?.toLowerCase() === 'refill') {
+          if (m.movement_type === 'damage') damaged += Number(m.quantity);
+          else lost += Number(m.quantity);
+        }
       } else if (m.movement_type === 'damage_reversal') {
-        damagedLost = Math.max(0, damagedLost - Number(m.quantity));
+        damaged = Math.max(0, damaged - Number(m.quantity));
       }
     }
 
@@ -83,7 +90,9 @@ class StationReadModel {
       filledAvailable,
       emptyAtStation: Math.max(0, emptyAtStation),
       customerHeld: Math.max(0, customerHeld),
-      damagedLost: Math.max(0, damagedLost)
+      damaged,
+      lost,
+      damagedLost: damaged + lost
     };
   }
 

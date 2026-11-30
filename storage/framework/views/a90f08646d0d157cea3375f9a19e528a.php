@@ -483,7 +483,7 @@
 
               <div class="stat-card">
                 <div class="stat-header">
-                  <span class="stat-label">Customer Receivables</span>
+                  <span class="stat-label">COD (Cash on Delivery) Awaiting Payments</span>
                   <div
                     class="stat-icon"
                     style="background: #fef3c7; color: #d97706"
@@ -511,7 +511,7 @@
                   </div>
                 </div>
                 <div id="stat-receivables" class="stat-value">₱0.00</div>
-                <div class="stat-desc">Outstanding on-account balance</div>
+                <div class="stat-desc">Outstanding COD-Cash on Delivery balance</div>
               </div>
 
               <div class="stat-card">
@@ -912,7 +912,7 @@
                           class="btn btn-secondary btn-sm"
                           style="flex: 1"
                         >
-                          On-Account Credit
+                          COD-Cash on Delivery Credit
                         </button>
                       </div>
                     </div>
@@ -1133,7 +1133,7 @@
                       <th>Phone</th>
                       <th>Address / Landmark</th>
                       <th>Credit Limit</th>
-                      <th>Receivables Due</th>
+                      <th>COD - Cash on Delivery Due</th>
                       <th>Containers Held</th>
                       <th>Actions</th>
                     </tr>
@@ -2504,7 +2504,7 @@
             "
           >
             Record physical cash collected from a customer to settle their
-            outstanding on-account balance.
+            outstanding COD-Cash on Delivery balance.
           </p>
           <input type="hidden" id="coll-cust-id" value="" />
           <div class="form-group">
@@ -3405,7 +3405,7 @@
                   <th>Date / Time</th>
                   <th>Type</th>
                   <th>Order #</th>
-                  <th>Debit (Charge)</th>
+                  <th>COD - Cash on Delivery</th>
                   <th>Credit (Payment)</th>
                   <th>Notes / Details</th>
                   <th>Action</th>

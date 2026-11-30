@@ -85,13 +85,13 @@ final class StationController
 
     public function changes(Request $request)
     {
-        $this->admin($request);
+        $admin = $this->admin($request);
         $input = $request->validate(['revision' => 'required|string|size:64', 'changes' => 'required|array|min:1|max:5000', 'changes.*' => 'required|array']);
         try {
-            return DB::transaction(function () use ($input) {
+            return DB::transaction(function () use ($input, $admin) {
                 abort_if($this->data->snapshot()['revision'] !== $input['revision'], 409, 'Station data changed. Reopen the form and try again.');
                 foreach ($input['changes'] as $change) {
-                    $this->data->apply($change);
+                    $this->data->apply($change, (int) $admin->admin_id);
                 }
                 return $this->data->snapshot();
             }, 3);
@@ -109,6 +109,7 @@ final class StationController
             DB::statement('VACUUM INTO ?', [$path]);
             $handle = fopen($path, 'rb');
             abort_if($handle === false, 500, 'Could not read the SQLite backup.');
+            $this->data->audit('BACKUP_CREATED', 'Database', 'WRMS.sqlite', 'Administrator exported a SQLite station backup.');
             return response()->streamDownload(function () use ($handle, $path) {
                 try {
                     fpassthru($handle);
@@ -149,15 +150,28 @@ final class StationController
 
             abort_unless(is_array($tables), 422, 'Invalid station backup.');
             DB::transaction(function () use ($tables) {
-                foreach (array_reverse(array_keys(StationData::KEYS)) as $table) {
-                    DB::table($table)->delete();
-                }
                 foreach (StationData::KEYS as $table => $key) {
                     $rows = $tables[$table] ?? ($table === 'Cash_Refunds' ? [] : null);
-                    abort_unless(is_array($rows), 422, 'Backup is missing '.$table.'.');
+                    abort_unless(is_array($rows) && array_is_list($rows), 422, 'Backup is missing a valid '.$table.' table.');
                     $columns = $this->data->columns($table);
                     foreach ($rows as $record) {
-                        abort_unless(is_array($record) && isset($record[$key]) && !array_diff(array_keys($record), $columns), 422, 'Backup contains an invalid '.$table.' record.');
+                        abort_unless(is_array($record) && isset($record[$key]) && !array_diff(array_keys($record), $columns),
+                            422, 'Backup contains an invalid '.$table.' record.');
+                    }
+                }
+                foreach (array_reverse(array_keys(StationData::KEYS)) as $table) {
+                    if ($table !== 'Audit_Logs') {
+                        DB::table($table)->delete();
+                    }
+                }
+                foreach (StationData::KEYS as $table => $key) {
+                    foreach ($tables[$table] ?? [] as $record) {
+                        if ($table === 'Audit_Logs') {
+                            unset($record[$key]);
+                            if (DB::table($table)->where($record)->exists()) {
+                                continue;
+                            }
+                        }
                         DB::table($table)->insert($record);
                     }
                 }

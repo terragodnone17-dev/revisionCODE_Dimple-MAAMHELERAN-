@@ -260,15 +260,6 @@ class WRSMSApp {
     document.getElementById("dash-count-cancelled").textContent =
       cancelledCount;
 
-    // Customer Receivables Total
-    let totalReceivables = 0;
-    for (const c of customers) {
-      const bal = await window.wrsmsDB.getCustomerBalance(c.customer_id);
-      if (bal > 0) totalReceivables += bal;
-    }
-    document.getElementById("stat-receivables").textContent =
-      Currency.formatPHP(totalReceivables);
-
     // COD Awaiting Remittance (from dispatched delivery trips)
     const trips = await window.wrsmsDB.getAll("Delivery_Trips");
     const allTripOrders = await window.wrsmsDB.getAll("Delivery_Trip_Orders");
@@ -387,13 +378,11 @@ class WRSMSApp {
         return;
       }
 
-      const balance = await window.wrsmsDB.getCustomerBalance(customerId);
       const heldContainers =
         await window.wrsmsDB.getCustomerContainerBalance(customerId);
 
       custInfoEl.style.display = "block";
       custInfoEl.innerHTML = `
-        <span>Bal Due: <strong style="color: ${balance > 0 ? "#dc2626" : "var(--text-main)"};">${Currency.formatPHP(balance)}</strong> / Credit Limit: <strong>${Currency.formatPHP(customer.credit_limit)}</strong></span>
         <span style="margin-left: 8px;">Custody: <strong>${heldContainers} bottle(s)</strong></span>
       `;
     } catch (err) {
@@ -584,7 +573,6 @@ class WRSMSApp {
                 ? `
               <select class="form-select" style="font-size: 11.5px; padding: 3px 6px; width: auto;" onchange="window.wrsmsApp.updateCartSwapType(${item.product_id}, this.value)">
                 <option value="swap_1to1" ${item.swap_type === "swap_1to1" ? "selected" : ""}>1-to-1 Swap (₱0)</option>
-                <option value="borrow_deposit" ${item.swap_type === "borrow_deposit" ? "selected" : ""}>Borrow (+Deposit ₱100/ea)</option>
                 <option value="new_purchase" ${item.swap_type === "new_purchase" ? "selected" : ""}>Bought New Bottle</option>
               </select>
             `
@@ -690,7 +678,6 @@ class WRSMSApp {
     const discount = this.cartDiscount;
     const discountReason = this.cartDiscountReason;
     const tenderedCentavos = Currency.toCentavos(Number(document.getElementById("pos-cash-tendered").value));
-    let creditOverride;
 
     const orderType = document.getElementById("pos-order-type").value;
     const deliveryFee = this.getDeliveryFee(orderType);
@@ -714,7 +701,7 @@ class WRSMSApp {
 
     if (orderType === "Walk-In" && this.cartPaymentMode === "credit") {
       this.showToast(
-        "Walk-In Counter orders cannot use On-Account credit. Physical cash is required.",
+        "Walk-In Counter orders cannot use COD (Cash on Delivery). Physical cash is required.",
         "danger",
       );
       return;
@@ -735,26 +722,8 @@ class WRSMSApp {
 
     if (!Number.isSafeInteger(totalAmountCentavos)) throw new Error("The order total is too large.");
 
-    // Validation: On-Account Credit Sale (FR-CUST-06, FR-ORD-10)
-    if (this.cartPaymentMode === "credit") {
-      if (!customerId) {
-        this.showToast(
-          "On-account sales require a registered customer profile (cannot use Walk-In Guest).",
-          "danger",
-        );
-        return;
-      }
-      const customer = await window.wrsmsDB.getById("Customers", customerId);
-      const currentBalance =
-        await window.wrsmsDB.getCustomerBalance(customerId);
-      if (!customer?.is_active) throw new Error("Select an active customer for on-account credit.");
-      const creditLimit = customer.credit_limit || 0;
-
-      if (currentBalance + totalAmountCentavos > creditLimit) {
-        const reason = prompt("This sale exceeds the customer's credit limit. Enter a reason to authorize the override.");
-        if (!reason?.trim()) return;
-        creditOverride = reason.trim();
-      }
+    if (paymentMode === "credit") {
+      if (orderType !== "Delivery" || !customerId) throw new Error("COD requires delivery and an active customer.");
     } else {
       // Physical Cash Sale Validation (FR-ORD-04) - same for Walk-In Counter and Delivery
       if (tenderedCentavos < totalAmountCentavos) {
@@ -770,12 +739,11 @@ class WRSMSApp {
       // Generate Order Number
       const orderNumber = await db.generateOrderNumber();
       const orderStatus = orderType === "Delivery" ? "Pending" : "Completed";
-      const paymentStatus =
-        paymentMode === "credit" ? "On-Account" : "Paid";
-
-      if (creditOverride) {
-        await db.logAudit("CREDIT_LIMIT_OVERRIDE", "Customers", customerId, creditOverride);
+      if (customerId && !(await db.getById("Customers", customerId))?.is_active) {
+        throw new Error("Select an active customer.");
       }
+      const paymentStatus = paymentMode === "credit" ? "Pending COD" : "Paid";
+
       if (discount > 0) {
         if (!discountReason.trim()) throw new Error("A discount reason is required.");
         await db.logAudit("PRICE_OVERRIDE", "Orders", orderNumber, discountReason, "", { discount });
@@ -861,17 +829,6 @@ class WRSMSApp {
           change_due: changeCentavos,
           received_at: DateTimeUtil.nowISO(),
           reference_note: `Physical cash collected at counter for ${orderNumber} (${orderType})`,
-        });
-      } else {
-        // Credit Sale: Record charge in Customer_Account_Ledger (FR-CUST-04, FR-CASH-02)
-        await db.insert("Customer_Account_Ledger", {
-          customer_id: customerId,
-          order_id: orderRecord.order_id,
-          entry_type: "charge",
-          debit_amount: totalAmountCentavos,
-          credit_amount: 0,
-          entry_date: DateTimeUtil.nowISO(),
-          notes: `On-account charge for ${orderNumber}`,
         });
       }
       return orderRecord;
@@ -1010,7 +967,7 @@ class WRSMSApp {
         <div class="receipt-divider"></div>
         <div class="receipt-row">
           <span>Payment Mode:</span>
-          <strong>${order.payment_status === "Paid" ? "Physical Cash" : "Approved On-Account"}</strong>
+          <strong>${order.payment_status === "Paid" ? "Physical Cash" : "COD - Cash on Delivery"}</strong>
         </div>
         ${
           payment
@@ -1085,13 +1042,17 @@ class WRSMSApp {
         const canCancel =
           o.order_status !== "Cancelled";
 
+        const paymentLabel =
+          o.payment_status === "On-Account" || o.payment_status === "Pending COD"
+            ? "COD-Cash on Delivery" : o.payment_status;
+
         return `
         <tr>
           <td><strong>${o.order_number}</strong></td>
           <td>${DateTimeUtil.formatDateTime(o.created_at)}</td>
           <td><span class="badge badge-neutral">${o.order_type}</span></td>
           <td>${custName}</td>
-          <td><span class="badge ${o.payment_status === "Paid" ? "badge-success" : o.payment_status === "Cancelled" ? "badge-danger" : o.payment_status === "COD-Pending" ? "badge-neutral" : "badge-warning"}">${o.payment_status}</span></td>
+          <td><span class="badge ${o.payment_status === "Paid" ? "badge-success" : o.payment_status === "Cancelled" ? "badge-danger" : o.payment_status === "Pending COD" ? "badge-neutral" : "badge-warning"}">${paymentLabel}</span></td>
           <td><strong>${Currency.formatPHP(o.total_amount)}</strong></td>
           <td><span class="badge ${badgeClass}">${o.order_status}</span></td>
           <td>
@@ -1124,7 +1085,7 @@ class WRSMSApp {
   promptCancelOrder(orderId) {
     this.openConfirmation(
       "Cancel Order",
-      "Cancel this order and reverse its stock and account charges? Record any cash physically returned under Cash Management.",
+      "Cancel this order and reverse its stock and account charges? Same-day cash sales are voided in closing. If cash is physically refunded, record it against the original payment under Cash Management.",
       true,
       async (reason) => {
         const order = await window.wrsmsDB.transaction(async db => {
@@ -1273,7 +1234,7 @@ class WRSMSApp {
         <td>
           <div style="display: flex; gap: 6px;">
             <button class="btn btn-secondary btn-sm" onclick="window.wrsmsApp.editProductModal(${p.product_id})">Edit</button>
-            <button class="btn btn-danger btn-sm" onclick="window.wrsmsApp.deleteProduct(${p.product_id})">Delete</button>
+            ${p.is_active ? `<button class="btn btn-danger btn-sm" onclick="window.wrsmsApp.deactivateProduct(${p.product_id})">Deactivate</button>` : ""}
           </div>
         </td>
       </tr>
@@ -1308,7 +1269,8 @@ class WRSMSApp {
     const name = document.getElementById("prod-name").value.trim();
     const category = document.getElementById("prod-category").value;
     const unit = document.getElementById("prod-unit").value.trim();
-    const pricePesos = Number(document.getElementById("prod-price").value);
+    const priceInput = document.getElementById("prod-price");
+    const pricePesos = Number(priceInput.value);
     const minStock =
       Number(document.getElementById("prod-min-stock").value) || 0;
     const tracksStock = Number(
@@ -1316,7 +1278,9 @@ class WRSMSApp {
     );
     const isActive = Number(document.getElementById("prod-active").value);
 
-    if (!name || !unit || isNaN(pricePesos) || pricePesos < 0) {
+    if (!name || !unit || !priceInput.value.trim() || !priceInput.checkValidity() ||
+        !Number.isSafeInteger(Currency.toCentavos(pricePesos)) || pricePesos < 0 ||
+        !Number.isSafeInteger(minStock) || minStock < 0) {
       this.showToast(
         "Please provide valid product details and non-negative price (FR-PROD-03).",
         "danger",
@@ -1376,53 +1340,20 @@ class WRSMSApp {
     await this.renderDashboard();
   }
 
-  deleteProduct(productId) {
+  deactivateProduct(id) {
     this.openConfirmation(
-      "Delete Product Catalog Item",
-      "Are you sure you want to permanently delete this product from the catalog? This action will be recorded in the system audit trail.",
+      "Deactivate Product",
+      "Deactivate this record and keep its history?",
       true,
       async (reason) => {
-        const id = Number(productId);
-        const product = await window.wrsmsDB.getById("Products", id);
-        if (!product) return;
-
-        // Check if product has historical order items
-        const orderItems = await window.wrsmsDB.getAll("Order_Items");
-        const hasOrders = orderItems.some((i) => Number(i.product_id) === id);
-
-        if (hasOrders) {
-          // Soft-delete to preserve order history and audit trail
-          await window.wrsmsDB.update("Products", id, { is_active: 0 });
-          await window.wrsmsDB.logAudit(
-            "PRODUCT_DEACTIVATED",
-            "Products",
-            String(id),
-            `Product "${product.name}" marked inactive because it has historical order records. Reason: ${reason || "Admin deletion"}`,
-          );
-          this.showToast(
-            `Product "${product.name}" has order history; set to Inactive to preserve financial records.`,
-            "warning",
-          );
-        } else {
-          // Clean up any inventory movement records tied to this product
-          const movements = await window.wrsmsDB.getAll("Inventory_Movements");
-          const tiedMovements = movements.filter((m) => Number(m.product_id) === id);
-          for (const m of tiedMovements) {
-            await window.wrsmsDB.delete("Inventory_Movements", m.movement_id);
-          }
-
-          await window.wrsmsDB.delete("Products", id);
-          await window.wrsmsDB.logAudit(
-            "PRODUCT_DELETED",
-            "Products",
-            String(id),
-            `Product "${product.name}" deleted. Reason: ${reason || "Admin deletion"}`,
-          );
-          this.showToast(
-            `Product "${product.name}" deleted from catalog.`,
-            "info",
-          );
-        }
+        await window.wrsmsDB.transaction(async db => {
+          const record = await db.getById("Products", id);
+          if (!record?.is_active) throw new Error("This record is already inactive or unavailable.");
+          await db.update("Products", id, { is_active: 0 });
+          await db.logAudit("PRODUCT_DEACTIVATED", "Products", id, reason,
+            { is_active: 1 }, { is_active: 0 });
+        });
+        this.showToast("Product deactivated.", "success");
         await this.renderProductsTable();
         await this.renderPOSCatalog();
         await this.renderInventoryView();
@@ -1440,7 +1371,6 @@ class WRSMSApp {
 
     let html = "";
     for (const c of customers) {
-      const balance = await window.wrsmsDB.getCustomerBalance(c.customer_id);
       const heldContainers = await window.wrsmsDB.getCustomerContainerBalance(
         c.customer_id,
       );
@@ -1451,21 +1381,12 @@ class WRSMSApp {
           <td><span class="badge badge-neutral">${c.customer_type}</span></td>
           <td>${c.phone || "-"}</td>
           <td>${c.address} ${c.landmark ? `<br><small style="color: var(--text-muted);">${c.landmark}</small>` : ""}</td>
-          <td>${Currency.formatPHP(c.credit_limit)}</td>
-          <td><strong style="color: ${balance > 0 ? "#dc2626" : "var(--text-main)"};">${Currency.formatPHP(balance)}</strong></td>
+          <td>${c.is_active ? "Active" : "Inactive"}</td>
           <td><span class="badge ${heldContainers > 0 ? "badge-warning" : "badge-neutral"}">${heldContainers} unit(s)</span></td>
           <td>
             <div style="display: flex; gap: 6px;">
-              <button class="btn btn-secondary btn-sm" onclick="window.wrsmsApp.viewCustomerLedger(${c.customer_id})">Ledger</button>
-              ${
-                balance > 0
-                  ? `
-                <button class="btn btn-success btn-sm" onclick="window.wrsmsApp.openCollectionModal(${c.customer_id}, '${c.full_name.replace(/'/g, "\\'")}', ${balance})">Collect Cash</button>
-              `
-                  : ""
-              }
               <button class="btn btn-secondary btn-sm" onclick="window.wrsmsApp.editCustomerModal(${c.customer_id})">Edit</button>
-              <button class="btn btn-danger btn-sm" onclick="window.wrsmsApp.deleteCustomer(${c.customer_id})">Delete</button>
+              ${c.is_active ? `<button class="btn btn-danger btn-sm" onclick="window.wrsmsApp.deactivateCustomer(${c.customer_id})">Deactivate</button>` : ""}
             </div>
           </td>
         </tr>
@@ -1473,98 +1394,7 @@ class WRSMSApp {
     }
     tbody.innerHTML =
       html ||
-      '<tr><td colspan="8" style="text-align: center; color: var(--text-muted);">No customer profiles registered.</td></tr>';
-  }
-
-  openCollectionModal(customerId, customerName, balanceCentavos) {
-    document.getElementById("coll-cust-id").value = customerId;
-    document.getElementById("coll-cust-name").value = customerName;
-    document.getElementById("coll-balance-due").value =
-      Currency.formatPHP(balanceCentavos);
-    document.getElementById("coll-amount").value =
-      Currency.toPesos(balanceCentavos).toFixed(2);
-    document.getElementById("coll-notes").value = "";
-    this.openModal("modal-collection");
-  }
-
-  async recordCashCollection() {
-    const customerId = Number(document.getElementById("coll-cust-id").value);
-    const amountPesos = Number(document.getElementById("coll-amount").value);
-    const notes =
-      document.getElementById("coll-notes").value.trim() ||
-      "Physical cash collection against customer balance";
-
-    if (!customerId || isNaN(amountPesos) || amountPesos <= 0) {
-      this.showToast("Please enter a valid cash collection amount.", "danger");
-      return;
-    }
-
-    const amountCentavos = Currency.toCentavos(amountPesos);
-
-    // 1. Insert Payment Record
-    await window.wrsmsDB.insert("Payments", {
-      order_id: null,
-      customer_id: customerId,
-      transaction_type: "account_collection",
-      amount: amountCentavos,
-      cash_tendered: amountCentavos,
-      change_due: 0,
-      received_at: DateTimeUtil.nowISO(),
-      reference_note: notes,
-    });
-
-    // 2. Insert Customer_Account_Ledger credit entry (FR-CUST-07, FR-CASH-03)
-    await window.wrsmsDB.insert("Customer_Account_Ledger", {
-      customer_id: customerId,
-      order_id: null,
-      entry_type: "cash_collection",
-      debit_amount: 0,
-      credit_amount: amountCentavos,
-      entry_date: DateTimeUtil.nowISO(),
-      notes: notes,
-    });
-
-    // 3. Deduct / settle pending On-Account orders for this customer
-    let remaining = amountCentavos;
-    const allOrders = await window.wrsmsDB.getAll("Orders");
-    const customerUnpaidOrders = allOrders
-      .filter(
-        (o) =>
-          o.customer_id === customerId && o.payment_status === "On-Account" && o.order_status !== "Cancelled",
-      )
-      .sort((a, b) => (a.order_id || 0) - (b.order_id || 0));
-
-    for (const ord of customerUnpaidOrders) {
-      if (remaining <= 0) break;
-      if (remaining >= ord.total_amount) {
-        await window.wrsmsDB.update("Orders", ord.order_id, {
-          payment_status: "Paid",
-          notes: `${ord.notes || ""} [Paid via Account Collection]`,
-        });
-        remaining -= ord.total_amount;
-      }
-    }
-
-    await window.wrsmsDB.logAudit(
-      "CASH_COLLECTION",
-      "Customer_Account_Ledger",
-      customerId,
-      `Physical cash collected: ${Currency.formatPHP(amountCentavos)} (${notes})`,
-    );
-
-    this.showToast(
-      `Recorded physical cash collection of ${Currency.formatPHP(amountCentavos)}!`,
-      "success",
-    );
-    this.closeModal("modal-collection");
-    await this.renderCustomersTable();
-    await this.renderOrdersTable();
-    await this.renderDashboard();
-    await this.renderCashView();
-    await this.renderDeliveryView();
-    if (this.currentView === "reports") {
-      await this.generateReport();
-    }
+      '<tr><td colspan="7" style="text-align: center; color: var(--text-muted);">No customer profiles registered.</td></tr>';
   }
 
   async editCustomerModal(customerId) {
@@ -1579,9 +1409,6 @@ class WRSMSApp {
       c.customer_type || "Household";
     document.getElementById("cust-address").value = c.address;
     document.getElementById("cust-landmark").value = c.landmark || "";
-    document.getElementById("cust-credit-limit").value = Currency.toPesos(
-      c.credit_limit || 0,
-    );
     const held = await window.wrsmsDB.getCustomerContainerBalance(c.customer_id);
     document.getElementById("cust-containers-held").value = held;
     document.getElementById("cust-active").value = c.is_active ? "1" : "0";
@@ -1595,10 +1422,11 @@ class WRSMSApp {
     const type = document.getElementById("cust-type").value;
     const address = document.getElementById("cust-address").value.trim();
     const landmark = document.getElementById("cust-landmark").value.trim();
-    const creditLimitPesos =
-      Number(document.getElementById("cust-credit-limit").value) || 0;
-    const containersHeld =
-      parseInt(document.getElementById("cust-containers-held").value, 10) || 0;
+    const heldInput = document.getElementById("cust-containers-held");
+    const containersHeld = Number(heldInput.value);
+    if (!heldInput.checkValidity() || !Number.isSafeInteger(containersHeld) || containersHeld < 0) {
+      throw new Error("Enter a non-negative whole number for containers held.");
+    }
     const isActive = Number(document.getElementById("cust-active").value);
 
     if (!fullName || !address) {
@@ -1609,7 +1437,6 @@ class WRSMSApp {
       return;
     }
 
-    const creditLimitCentavos = Currency.toCentavos(creditLimitPesos);
 
     let savedCustId = null;
     if (id) {
@@ -1619,7 +1446,6 @@ class WRSMSApp {
         customer_type: type,
         address,
         landmark,
-        credit_limit: creditLimitCentavos,
         is_active: isActive,
       });
       savedCustId = Number(id);
@@ -1631,7 +1457,6 @@ class WRSMSApp {
         customer_type: type,
         address,
         landmark,
-        credit_limit: creditLimitCentavos,
         is_active: isActive,
         created_at: DateTimeUtil.nowISO(),
       });
@@ -1665,391 +1490,22 @@ class WRSMSApp {
     await this.renderDashboard();
   }
 
-  async deleteCustomer(customerId) {
-    const customer = await window.wrsmsDB.getById("Customers", customerId);
-    if (!customer) return;
-    const balance = await window.wrsmsDB.getCustomerBalance(customerId);
-    const balanceWarning =
-      balance > 0
-        ? ` Note: Customer currently has an outstanding receivables balance of ${Currency.formatPHP(balance)}.`
-        : "";
-
+  deactivateCustomer(id) {
     this.openConfirmation(
-      "Delete Customer Profile",
-      `Are you sure you want to delete profile for "${customer.full_name}"? All associated orders, ledger history, delivery trip records, and collections for this customer will also be permanently cleared.${balanceWarning}`,
+      "Deactivate Customer",
+      "Deactivate this record and keep its history?",
       true,
       async (reason) => {
-        // 1. Delete all orders for this customer and cascade their items, payments, and trip links
-        const allOrders = await window.wrsmsDB.getAll("Orders");
-        const custOrders = allOrders.filter(
-          (o) => Number(o.customer_id) === Number(customerId),
-        );
-        const allTripOrders =
-          await window.wrsmsDB.getAll("Delivery_Trip_Orders");
-        const allItems = await window.wrsmsDB.getAll("Order_Items");
-        const allPayments = await window.wrsmsDB.getAll("Payments");
-        const allCL = await window.wrsmsDB.getAll("Container_Ledger");
-        const affectedTripIds = new Set();
-
-        for (const ord of custOrders) {
-          for (const it of allItems.filter(
-            (i) => i.order_id === ord.order_id,
-          )) {
-            await window.wrsmsDB.delete("Order_Items", it.order_item_id);
-          }
-          for (const p of allPayments.filter(
-            (p) => p.order_id === ord.order_id,
-          )) {
-            await window.wrsmsDB.delete("Payments", p.payment_id);
-          }
-          for (const cl of allCL.filter(
-            (c) => c.order_id === ord.order_id,
-          )) {
-            await window.wrsmsDB.delete(
-              "Container_Ledger",
-              cl.container_entry_id,
-            );
-          }
-          for (const to of allTripOrders.filter(
-            (to) => to.order_id === ord.order_id,
-          )) {
-            affectedTripIds.add(to.trip_id);
-            await window.wrsmsDB.delete(
-              "Delivery_Trip_Orders",
-              to.trip_order_id,
-            );
-          }
-          await window.wrsmsDB.delete("Orders", ord.order_id);
-        }
-
-        // Clean up any empty delivery trips
-        for (const tid of affectedTripIds) {
-          const remaining = (
-            await window.wrsmsDB.getAll("Delivery_Trip_Orders")
-          ).filter((to) => to.trip_id === tid);
-          if (remaining.length === 0) {
-            await window.wrsmsDB.delete("Delivery_Trips", tid);
-          }
-        }
-
-        // 2. Delete all ledger entries for this customer
-        const allLedger =
-          await window.wrsmsDB.getAll("Customer_Account_Ledger");
-        for (const l of allLedger.filter(
-          (l) => Number(l.customer_id) === Number(customerId),
-        )) {
-          await window.wrsmsDB.delete("Customer_Account_Ledger", l.entry_id);
-        }
-
-        // 3. Delete all standalone payments (such as account collections) for this customer
-        for (const p of allPayments.filter(
-          (p) => Number(p.customer_id) === Number(customerId),
-        )) {
-          await window.wrsmsDB.delete("Payments", p.payment_id);
-        }
-
-        // 4. Delete container ledger entries for this customer
-        for (const cl of allCL.filter(
-          (c) => Number(c.customer_id) === Number(customerId),
-        )) {
-          await window.wrsmsDB.delete(
-            "Container_Ledger",
-            cl.container_entry_id,
-          );
-        }
-
-        // 5. Delete customer record
-        await window.wrsmsDB.delete("Customers", customerId);
-
-        await window.wrsmsDB.logAudit(
-          "CUSTOMER_DELETED",
-          "Customers",
-          customer.full_name,
-          `Customer profile and all associated history cleared. Reason: ${reason || "Admin deletion"}`,
-        );
-
-        this.showToast(
-          `Customer profile for "${customer.full_name}" and associated records deleted.`,
-          "info",
-        );
+        await window.wrsmsDB.transaction(async db => {
+          const record = await db.getById("Customers", id);
+          if (!record?.is_active) throw new Error("This record is already inactive or unavailable.");
+          await db.update("Customers", id, { is_active: 0 });
+          await db.logAudit("CUSTOMER_DEACTIVATED", "Customers", id, reason,
+            { is_active: 1 }, { is_active: 0 });
+        });
+        this.showToast("Customer deactivated.", "success");
         await this.renderCustomersTable();
-        await this.renderOrdersTable();
-        await this.renderDeliveryView();
-        await this.renderCashView();
-        await this.renderDashboard();
         await this.populatePOSCustomerDropdown();
-        if (this.currentView === "reports") {
-          await this.generateReport();
-        }
-      },
-    );
-  }
-
-  // Customer Account Ledgers View & Management (FR-CUST-04, 05, 07)
-  async viewCustomerLedger(customerId) {
-    const customer = await window.wrsmsDB.getById("Customers", customerId);
-    if (!customer) return;
-
-    const ledger = await window.wrsmsDB.getAll("Customer_Account_Ledger");
-    const orders = await window.wrsmsDB.getAll("Orders");
-    const activeOrderIds = new Set(orders.map((o) => o.order_id));
-    const myEntries = ledger.filter((l) => {
-      if (Number(l.customer_id) !== Number(customerId)) return false;
-      if (l.order_id && !activeOrderIds.has(l.order_id)) return false;
-      return true;
-    });
-
-    const balance = await window.wrsmsDB.getCustomerBalance(customerId);
-    const containers =
-      await window.wrsmsDB.getCustomerContainerBalance(customerId);
-
-    document.getElementById("cust-ledger-title").textContent =
-      `${customer.full_name} — Account Ledger`;
-    document.getElementById("cust-ledger-subtitle").innerHTML =
-      `${customer.customer_type} Profile &bull; ${customer.address} (${customer.landmark || "No landmark"})`;
-    document.getElementById("cust-ledger-phone").textContent =
-      customer.phone || "None";
-    document.getElementById("cust-ledger-credit-limit").textContent =
-      Currency.formatPHP(customer.credit_limit);
-    document.getElementById("cust-ledger-balance").textContent =
-      Currency.formatPHP(balance);
-    document.getElementById("cust-ledger-containers").textContent =
-      `${containers} unit(s)`;
-
-    // Collect Cash button inside ledger
-    const collectBtn = document.getElementById("btn-ledger-collect-cash");
-    if (balance > 0) {
-      collectBtn.style.display = "inline-block";
-      collectBtn.onclick = () => {
-        this.closeModal("modal-customer-ledger");
-        this.openCollectionModal(
-          customer.customer_id,
-          customer.full_name,
-          balance,
-        );
-      };
-    } else {
-      collectBtn.style.display = "none";
-    }
-
-    // Add manual entry button inside ledger
-    document.getElementById("btn-add-ledger-entry").onclick = () => {
-      this.openAddLedgerEntryModal(customerId);
-    };
-
-    const tbody = document.getElementById("cust-ledger-table-body");
-    if (myEntries.length === 0) {
-      tbody.innerHTML =
-        '<tr><td colspan="7" style="text-align: center; color: var(--text-muted); padding: 16px;">No ledger transactions recorded yet.</td></tr>';
-    } else {
-      tbody.innerHTML = [...myEntries]
-        .reverse()
-        .map((e) => {
-          let orderNum = "-";
-          if (e.order_id) {
-            const ord = orders.find((o) => o.order_id === e.order_id);
-            orderNum = ord ? ord.order_number : `#${e.order_id}`;
-          }
-
-          const badgeClass =
-            e.entry_type === "charge"
-              ? "badge-danger"
-              : e.entry_type === "cash_collection"
-                ? "badge-success"
-                : "badge-info";
-
-          return `
-          <tr>
-            <td>${DateTimeUtil.formatDateTime(e.entry_date)}</td>
-            <td><span class="badge ${badgeClass}">${e.entry_type}</span></td>
-            <td>${orderNum}</td>
-            <td>${e.debit_amount > 0 ? `<strong style="color: #dc2626;">+${Currency.formatPHP(e.debit_amount)}</strong>` : "-"}</td>
-            <td>${e.credit_amount > 0 ? `<strong style="color: #059669;">-${Currency.formatPHP(e.credit_amount)}</strong>` : "-"}</td>
-            <td>${e.notes || "-"}</td>
-            <td>
-              <button class="btn btn-danger btn-sm" onclick="window.wrsmsApp.deleteLedgerEntry(${e.entry_id}, ${customerId})">Void</button>
-            </td>
-          </tr>
-        `;
-        })
-        .join("");
-    }
-
-    this.openModal("modal-customer-ledger");
-  }
-
-  openAddLedgerEntryModal(customerId) {
-    document.getElementById("manual-ledger-cust-id").value = customerId;
-    document.getElementById("manual-ledger-type").value = "charge";
-    document.getElementById("manual-ledger-amount").value = "";
-    document.getElementById("manual-ledger-notes").value = "";
-    this.openModal("modal-add-ledger-entry");
-  }
-
-  async saveManualLedgerEntry() {
-    const custId = Number(
-      document.getElementById("manual-ledger-cust-id").value,
-    );
-    const type = document.getElementById("manual-ledger-type").value;
-    const amountPesos = Number(
-      document.getElementById("manual-ledger-amount").value,
-    );
-    const notes = document.getElementById("manual-ledger-notes").value.trim();
-
-    if (!custId || isNaN(amountPesos) || amountPesos <= 0 || !notes) {
-      this.showToast(
-        "Please enter a valid amount and mandatory reason/notes.",
-        "danger",
-      );
-      return;
-    }
-
-    const amountCentavos = Currency.toCentavos(amountPesos);
-
-    await window.wrsmsDB.insert("Customer_Account_Ledger", {
-      customer_id: custId,
-      order_id: null,
-      entry_type: type,
-      debit_amount: type === "charge" ? amountCentavos : 0,
-      credit_amount: type === "adjustment" ? amountCentavos : 0,
-      entry_date: DateTimeUtil.nowISO(),
-      notes: notes,
-    });
-
-    if (type === "adjustment") {
-      let remaining = amountCentavos;
-      const allOrders = await window.wrsmsDB.getAll("Orders");
-      const customerUnpaidOrders = allOrders
-        .filter(
-          (o) => o.customer_id === custId && o.payment_status === "On-Account",
-        )
-        .sort((a, b) => (a.order_id || 0) - (b.order_id || 0));
-
-      for (const ord of customerUnpaidOrders) {
-        if (remaining <= 0) break;
-        if (remaining >= ord.total_amount) {
-          await window.wrsmsDB.update("Orders", ord.order_id, {
-            payment_status: "Paid",
-            notes: `${ord.notes || ""} [Paid via Ledger Adjustment]`,
-          });
-          remaining -= ord.total_amount;
-        }
-      }
-    }
-
-    await window.wrsmsDB.logAudit(
-      "LEDGER_MANUAL_ENTRY",
-      "Customer_Account_Ledger",
-      custId,
-      `Manual ledger entry (${type}): ${Currency.formatPHP(amountCentavos)} (${notes})`,
-    );
-
-    this.showToast("Customer ledger entry added successfully.", "success");
-    this.closeModal("modal-add-ledger-entry");
-    await this.viewCustomerLedger(custId);
-    await this.renderCustomersTable();
-    await this.renderOrdersTable();
-    await this.renderDashboard();
-    await this.renderDeliveryView();
-    if (this.currentView === "reports") {
-      await this.generateReport();
-    }
-  }
-
-  deleteLedgerEntry(entryId, customerId) {
-    this.openConfirmation(
-      "Void / Delete Ledger Entry",
-      "Are you sure you want to void this customer account ledger entry? Any associated order, delivery, or collection records will also be cleared.",
-      true,
-      async (reason) => {
-        const entry = await window.wrsmsDB.getById(
-          "Customer_Account_Ledger",
-          entryId,
-        );
-        if (!entry) return;
-
-        // 1. If this was an order purchase charge (entry_type === "charge" and entry.order_id)
-        if (entry.order_id) {
-          const ordId = entry.order_id;
-          // Delete from Delivery_Trip_Orders and clean up any empty trips
-          const allTripOrders =
-            await window.wrsmsDB.getAll("Delivery_Trip_Orders");
-          const affectedTripIds = new Set();
-          for (const to of allTripOrders.filter(
-            (to) => to.order_id === ordId,
-          )) {
-            affectedTripIds.add(to.trip_id);
-            await window.wrsmsDB.delete(
-              "Delivery_Trip_Orders",
-              to.trip_order_id,
-            );
-          }
-          for (const tid of affectedTripIds) {
-            const remaining = (
-              await window.wrsmsDB.getAll("Delivery_Trip_Orders")
-            ).filter((to) => to.trip_id === tid);
-            if (remaining.length === 0) {
-              await window.wrsmsDB.delete("Delivery_Trips", tid);
-            }
-          }
-
-          // Delete items, payments, container entries, and the order itself
-          const allItems = await window.wrsmsDB.getAll("Order_Items");
-          for (const item of allItems.filter((i) => i.order_id === ordId)) {
-            await window.wrsmsDB.delete("Order_Items", item.order_item_id);
-          }
-          const allPayments = await window.wrsmsDB.getAll("Payments");
-          for (const p of allPayments.filter((p) => p.order_id === ordId)) {
-            await window.wrsmsDB.delete("Payments", p.payment_id);
-          }
-          const allCL = await window.wrsmsDB.getAll("Container_Ledger");
-          for (const cl of allCL.filter((c) => c.order_id === ordId)) {
-            await window.wrsmsDB.delete(
-              "Container_Ledger",
-              cl.container_entry_id,
-            );
-          }
-          await window.wrsmsDB.delete("Orders", ordId);
-        }
-
-        // 2. If this was a cash collection entry (entry_type === "cash_collection")
-        if (entry.entry_type === "cash_collection") {
-          // Delete matching payment from Payments table so report collections are cleared
-          const allPayments = await window.wrsmsDB.getAll("Payments");
-          const collPayment = allPayments.find(
-            (p) =>
-              p.transaction_type === "account_collection" &&
-              Number(p.customer_id) === Number(customerId) &&
-              Number(p.amount) === Number(entry.credit_amount),
-          );
-          if (collPayment) {
-            await window.wrsmsDB.delete("Payments", collPayment.payment_id);
-          }
-        }
-
-        // 3. Delete the ledger entry itself
-        await window.wrsmsDB.delete("Customer_Account_Ledger", entryId);
-
-        await window.wrsmsDB.logAudit(
-          "LEDGER_ENTRY_DELETED",
-          "Customer_Account_Ledger",
-          String(entryId),
-          `Ledger entry deleted. Prior type: ${entry ? entry.entry_type : "N/A"}. Reason: ${reason || "Admin void"}`,
-        );
-
-        this.showToast(
-          "Ledger entry voided and associated records cleared.",
-          "info",
-        );
-        await this.viewCustomerLedger(customerId);
-        await this.renderCustomersTable();
-        await this.renderOrdersTable();
-        await this.renderDeliveryView();
-        await this.renderCashView();
-        await this.renderDashboard();
-        if (this.currentView === "reports") {
-          await this.generateReport();
-        }
       },
     );
   }
@@ -2064,7 +1520,8 @@ class WRSMSApp {
     document.getElementById("inv-cnt-empty").textContent =
       cStats.emptyAtStation;
     document.getElementById("inv-cnt-held").textContent = cStats.customerHeld;
-    document.getElementById("inv-cnt-damaged").textContent = cStats.damagedLost;
+    document.getElementById("inv-cnt-damaged").textContent = cStats.damaged;
+    document.getElementById("inv-cnt-lost").textContent = cStats.lost;
 
     // Tracked Products Table
     const products = await window.wrsmsDB.getAll("Products");
@@ -2145,36 +1602,31 @@ class WRSMSApp {
       document.getElementById("refill-notes").value.trim() ||
       "Daily production batch filling";
 
-    if (!productId || isNaN(qty) || qty <= 0) {
-      this.showToast("Please enter a valid production quantity.", "danger");
-      return;
+    if (!productId || !Number.isSafeInteger(qty) || qty <= 0) {
+      throw new Error("Enter a positive whole production quantity.");
     }
 
-    // Check empty container availability
-    const cStats = await window.wrsmsDB.getContainerStats();
-    if (cStats.emptyAtStation < qty) {
-      const proceed = confirm(
-        `Notice: Empty container stock (${cStats.emptyAtStation}) is lower than production count (${qty}). Record production anyway?`,
-      );
-      if (!proceed) return;
-    }
-
-    await window.wrsmsDB.insert("Inventory_Movements", {
-      product_id: productId,
-      movement_type: "production_refill",
-      quantity: qty,
-      related_order_id: null,
-      reason: notes,
-      created_at: DateTimeUtil.nowISO(),
-      admin_id: 1,
+    await window.wrsmsDB.transaction(async db => {
+      const product = await db.getById("Products", productId);
+      if (!product?.is_active || !product.tracks_stock || product.category !== "Refill") {
+        throw new Error("Select an active, stock-tracked refill product.");
+      }
+      const { emptyAtStation } = await db.getContainerStats();
+      if (emptyAtStation < qty) throw new Error("Only " + emptyAtStation + " empty containers are available.");
+      const previousStock = await db.getProductStock(productId);
+      const movement = await db.insert("Inventory_Movements", {
+        product_id: productId,
+        movement_type: "production_refill",
+        quantity: qty,
+        related_order_id: null,
+        reason: notes,
+        created_at: DateTimeUtil.nowISO(),
+        admin_id: 1,
+      });
+      await db.logAudit("STOCK_PRODUCTION", "Inventory_Movements", movement.movement_id, notes,
+        { filled: previousStock, empty: emptyAtStation },
+        { filled: previousStock + qty, empty: emptyAtStation - qty });
     });
-
-    await window.wrsmsDB.logAudit(
-      "STOCK_PRODUCTION",
-      "Inventory_Movements",
-      productId,
-      `Refill production completed: ${qty} units (${notes})`,
-    );
 
     this.showToast(
       `Recorded production of ${qty} filled water containers!`,
@@ -2190,32 +1642,23 @@ class WRSMSApp {
     const cStats = await window.wrsmsDB.getContainerStats();
     document.getElementById("edit-cnt-empty").value = cStats.emptyAtStation;
     document.getElementById("edit-cnt-held").value = cStats.customerHeld;
-    document.getElementById("edit-cnt-damaged").value = cStats.damagedLost;
+    document.getElementById("edit-cnt-damaged").value = cStats.damaged;
     document.getElementById("edit-cnt-reason").value = "";
     this.openModal("modal-edit-containers");
   }
 
   async saveEditContainers() {
-    const emptyVal = parseInt(
-      document.getElementById("edit-cnt-empty").value,
-      10,
-    );
-    const heldVal = parseInt(
-      document.getElementById("edit-cnt-held").value,
-      10,
-    );
-    const damagedVal = parseInt(
-      document.getElementById("edit-cnt-damaged").value,
-      10,
-    );
+    const emptyVal = Number(document.getElementById("edit-cnt-empty").value);
+    const heldVal = Number(document.getElementById("edit-cnt-held").value);
+    const damagedVal = Number(document.getElementById("edit-cnt-damaged").value);
     const reason = document.getElementById("edit-cnt-reason").value.trim();
 
     if (
-      isNaN(emptyVal) ||
+      !Number.isSafeInteger(emptyVal) ||
       emptyVal < 0 ||
-      isNaN(heldVal) ||
+      !Number.isSafeInteger(heldVal) ||
       heldVal < 0 ||
-      isNaN(damagedVal) ||
+      !Number.isSafeInteger(damagedVal) ||
       damagedVal < 0 ||
       !reason
     ) {
@@ -2226,54 +1669,60 @@ class WRSMSApp {
       return;
     }
 
-    const cStats = await window.wrsmsDB.getContainerStats();
-    const deltaEmpty = emptyVal - cStats.emptyAtStation;
-    const deltaHeld = heldVal - cStats.customerHeld;
-    const deltaDamaged = damagedVal - cStats.damagedLost;
+    await window.wrsmsDB.transaction(async db => {
+      const cStats = await db.getContainerStats();
+      const product = (await db.getAll("Products")).find(row => row.category === "Refill" && row.tracks_stock);
+      if (!product) throw new Error("A stock-tracked refill product is required.");
+      const deltaEmpty = emptyVal - cStats.emptyAtStation;
+      const deltaHeld = heldVal - cStats.customerHeld;
+      const deltaDamaged = damagedVal - cStats.damaged;
 
-    if (deltaEmpty !== 0) {
-      await window.wrsmsDB.insert("Inventory_Movements", {
-        product_id: 1,
-        movement_type: deltaEmpty > 0 ? "empty_manual_add" : "empty_manual_sub",
-        quantity: Math.abs(deltaEmpty),
-        related_order_id: null,
-        reason: `Empty containers adjustment: ${reason}`,
-        created_at: DateTimeUtil.nowISO(),
-        admin_id: 1,
-      });
-    }
+      if (deltaEmpty !== 0) {
+        await db.insert("Inventory_Movements", {
+          product_id: product.product_id,
+          movement_type: deltaEmpty > 0 ? "empty_manual_add" : "empty_manual_sub",
+          quantity: Math.abs(deltaEmpty),
+          related_order_id: null,
+          reason: `Empty containers adjustment: ${reason}`,
+          created_at: DateTimeUtil.nowISO(),
+          admin_id: 1,
+        });
+      }
 
-    if (deltaHeld !== 0) {
-      await window.wrsmsDB.insert("Container_Ledger", {
-        customer_id: null,
-        order_id: null,
-        movement_type: "held_adjustment",
-        qty_issued: deltaHeld > 0 ? deltaHeld : 0,
-        qty_returned: deltaHeld < 0 ? -deltaHeld : 0,
-        deposit_amount: 0,
-        entry_date: DateTimeUtil.nowISO(),
-        notes: `Station-wide customer held container reconciliation (${reason})`,
-      });
-    }
+      if (deltaHeld !== 0) {
+        await db.insert("Container_Ledger", {
+          customer_id: null,
+          order_id: null,
+          movement_type: "held_adjustment",
+          qty_issued: deltaHeld > 0 ? deltaHeld : 0,
+          qty_returned: deltaHeld < 0 ? -deltaHeld : 0,
+          deposit_amount: 0,
+          entry_date: DateTimeUtil.nowISO(),
+          notes: `Station-wide customer held container reconciliation (${reason})`,
+        });
+      }
 
-    if (deltaDamaged !== 0) {
-      await window.wrsmsDB.insert("Inventory_Movements", {
-        product_id: 1,
-        movement_type: deltaDamaged > 0 ? "container_damage" : "damage_reversal",
-        quantity: Math.abs(deltaDamaged),
-        related_order_id: null,
-        reason: `Damaged/Lost container adjustment: ${reason}`,
-        created_at: DateTimeUtil.nowISO(),
-        admin_id: 1,
-      });
-    }
+      if (deltaDamaged !== 0) {
+        await db.insert("Inventory_Movements", {
+          product_id: product.product_id,
+          movement_type: deltaDamaged > 0 ? "container_damage" : "damage_reversal",
+          quantity: Math.abs(deltaDamaged),
+          related_order_id: null,
+          reason: `Damaged container adjustment: ${reason}`,
+          created_at: DateTimeUtil.nowISO(),
+          admin_id: 1,
+        });
+      }
 
-    await window.wrsmsDB.logAudit(
-      "CONTAINER_ADJUSTMENT",
-      "Container_Ledger",
-      null,
-      `Container inventory adjusted: Empty=${emptyVal}, Held=${heldVal}, Damaged/Lost=${damagedVal}. Reason: ${reason}`,
-    );
+      await db.logAudit(
+        "CONTAINER_ADJUSTMENT",
+        "Container_Ledger",
+        null,
+        reason,
+        { empty: cStats.emptyAtStation, held: cStats.customerHeld, damaged: cStats.damaged },
+        { empty: emptyVal, held: heldVal, damaged: damagedVal },
+      );
+    });
 
     this.showToast("Container inventory updated successfully.", "success");
     this.closeModal("modal-edit-containers");
@@ -2316,8 +1765,7 @@ class WRSMSApp {
       const currentStock = await db.getProductStock(productId);
       const reducesStock = ["manual_subtract", "damage", "loss"].includes(adjustType);
       const newStock = reducesStock ? currentStock - quantity : currentStock + quantity;
-      if (reducesStock && newStock < 0 &&
-          !confirm("Stock will fall from " + currentStock + " to " + newStock + ". Authorize this adjustment?")) return;
+      if (newStock < 0) throw new Error("Adjustment exceeds available stock (" + currentStock + " units).");
       const movement = await db.insert("Inventory_Movements", {
         product_id: productId,
         movement_type: adjustType,
@@ -2327,7 +1775,7 @@ class WRSMSApp {
         admin_id: 1,
       });
       await db.logAudit("STOCK_ADJUSTMENT", "Inventory_Movements", movement.movement_id,
-        reason, { stock: currentStock }, { stock: newStock, negativeStockAuthorized: reducesStock && newStock < 0 });
+        reason, { stock: currentStock }, { stock: newStock, adjustedQuantity: quantity });
       return true;
     });
     if (!saved) return;
@@ -2336,60 +1784,6 @@ class WRSMSApp {
     this.closeModal("modal-stock-adjust");
     await this.renderInventoryView();
     await this.renderDashboard();
-  }
-
-  // Reset Stock Movement History (Traceable Log)
-  async resetStockMovements() {
-    this.openConfirmation(
-      "Reset Stock Movement History (Traceable Log)",
-      "Are you sure you want to reset the Stock Movement History? The current stock balance for each product will be preserved as the new initial baseline, and older traceable movement entries will be cleared.",
-      true,
-      async (reason) => {
-        const products = await window.wrsmsDB.getAll("Products");
-        const tracked = products.filter((p) => p.tracks_stock && p.is_active);
-        const baselines = [];
-        const orderMovements = (await window.wrsmsDB.getAll("Inventory_Movements")).filter(row => row.related_order_id !== null);
-        if (orderMovements.length) throw new Error("Stock history includes order movements needed for cancellation. Keep this history to preserve reversals.");
-
-        for (const p of tracked) {
-          const currentStock = await window.wrsmsDB.getProductStock(
-            p.product_id,
-          );
-          if (currentStock !== 0) {
-            baselines.push({
-              product_id: p.product_id,
-              movement_type: currentStock > 0 ? "initial_stock" : "manual_subtract",
-              quantity: Math.abs(currentStock),
-              related_order_id: null,
-              reason: `Baseline established after traceable log reset: ${reason || "Administrator reset"}`,
-              created_at: DateTimeUtil.nowISO(),
-              admin_id: 1,
-            });
-          }
-        }
-
-        await window.wrsmsDB.clearTable("Inventory_Movements");
-        for (const b of baselines) {
-          await window.wrsmsDB.insert("Inventory_Movements", b);
-        }
-
-        await window.wrsmsDB.logAudit(
-          "STOCK_LOG_RESET",
-          "Inventory_Movements",
-          "ALL",
-          reason || "Stock movement history reset by administrator",
-          "",
-          `Reset complete. Established ${baselines.length} product baseline records.`,
-        );
-
-        this.showToast(
-          "Stock movement history has been reset. Current stock balances preserved.",
-          "success",
-        );
-        await this.renderInventoryView();
-        await this.renderDashboard();
-      },
-    );
   }
 
   // =========================================================================
@@ -3067,7 +2461,7 @@ class WRSMSApp {
       await db.logAudit("DELIVERY_RECONCILE", "Delivery_Trips", tripId,
         "Expected " + Currency.formatPHP(expected) + ", accepted " + Currency.formatPHP(remitted) +
         ", variance " + Currency.formatPHP(variance) + (notes ? ". " + notes : ""),
-        null, { emptiesReturned, unreturnedContainers, damagedContainers });
+        null, { expected, remitted, variance, emptiesReturned, unreturnedContainers, damagedContainers });
     });
 
     this.showToast("Trip #" + tripId + " reconciled. Actual remittance recorded.", "success");
@@ -3148,17 +2542,57 @@ class WRSMSApp {
     await this.renderCashView();
   }
 
+  async getCashClosingActivity(businessDate) {
+    const db = window.wrsmsDB;
+    const [orders, payments, refunds, audit, orderItems] = await Promise.all([
+      db.getAll("Orders"), db.getAll("Payments"), db.getAll("Cash_Refunds"), db.getAll("Audit_Logs"),
+      db.getAll("Order_Items"),
+    ]);
+    const cancellationDates = new Map(audit
+      .filter(entry => entry.action_type === "ORDER_CANCEL" && entry.created_at)
+      .map(entry => [entry.record_id, DateTimeUtil.toDateOnlyStr(entry.created_at)]));
+    const sameDayCancellations = new Set(orders
+      .filter(order => order.order_status === "Cancelled" &&
+        (cancellationDates.get(order.order_number) || DateTimeUtil.toDateOnlyStr(order.created_at)) === businessDate)
+      .map(order => order.order_id));
+    const refundedPayments = new Set(refunds.map(refund => refund.payment_id).filter(Boolean));
+    const refundedOrders = new Set(refunds.filter(refund => !refund.payment_id).map(refund => refund.order_id).filter(Boolean));
+    const depositsByOrder = new Map();
+    for (const item of orderItems) {
+      if (item.deposit_amount > 0) {
+        depositsByOrder.set(item.order_id, (depositsByOrder.get(item.order_id) || 0) + item.deposit_amount);
+      }
+    }
+    for (const payment of payments) {
+      if (payment.transaction_type === "container_deposit") depositsByOrder.delete(payment.order_id);
+    }
+
+    // A same-day cancellation voids its sale unless a physical refund was logged against it.
+    // In that case the receipt and refund are both needed to balance the cash drawer.
+    return {
+      payments: payments.filter(payment => payment.received_at &&
+        DateTimeUtil.toDateOnlyStr(payment.received_at) === businessDate &&
+        !(payment.transaction_type === "cash_sale" && sameDayCancellations.has(payment.order_id) &&
+          !refundedPayments.has(payment.payment_id) && !refundedOrders.has(payment.order_id)))
+        .flatMap(payment => {
+          if (payment.transaction_type !== "cash_sale") return [payment];
+          const embeddedDeposit = Math.min(payment.amount, depositsByOrder.get(payment.order_id) || 0);
+          if (!embeddedDeposit) return [payment];
+          depositsByOrder.set(payment.order_id, depositsByOrder.get(payment.order_id) - embeddedDeposit);
+          return [
+            { ...payment, amount: payment.amount - embeddedDeposit },
+            { ...payment, transaction_type: "container_deposit", amount: embeddedDeposit },
+          ];
+        }),
+      refunds: refunds.filter(refund => DateTimeUtil.toDateOnlyStr(refund.refunded_at) === businessDate),
+    };
+  }
+
   async renderCashView() {
     const todayStr = DateTimeUtil.todayDateStr();
-    const payments = await window.wrsmsDB.getAll("Payments");
+    const { payments: todayPayments, refunds } = await this.getCashClosingActivity(todayStr);
     const expenses = await window.wrsmsDB.getAll("Expenses");
     const closings = await window.wrsmsDB.getAll("Cash_Closings");
-    // Physical cash stays in the drawer until an actual refund is recorded.
-    const todayPayments = payments.filter(
-      (p) =>
-        p.received_at &&
-        DateTimeUtil.toDateOnlyStr(p.received_at) === todayStr,
-    );
 
     let counterCash = 0;
     let riderCod = 0;
@@ -3176,8 +2610,7 @@ class WRSMSApp {
         deposits += Number(p.amount) || 0;
     }
 
-    const refunds = await window.wrsmsDB.getAll("Cash_Refunds");
-    const refundTotal = refunds.filter(refund => DateTimeUtil.toDateOnlyStr(refund.refunded_at) === todayStr)
+    const refundTotal = refunds
       .reduce((total, refund) => total + refund.amount, 0) +
       todayPayments.filter(payment => payment.transaction_type === "deposit_refund")
         .reduce((total, payment) => total + payment.amount, 0);
@@ -3463,20 +2896,13 @@ class WRSMSApp {
       Number(document.getElementById("close-float").value) || 0;
     const floatCentavos = Currency.toCentavos(floatPesos);
 
-    const payments = await window.wrsmsDB.getAll("Payments");
+    const { payments: dayPayments, refunds: recordedRefunds } = await this.getCashClosingActivity(businessDate);
     const expenses = await window.wrsmsDB.getAll("Expenses");
-    const dayPayments = payments.filter(
-      (p) =>
-        p.received_at &&
-        DateTimeUtil.toDateOnlyStr(p.received_at) === businessDate,
-    );
     let counterCash = 0;
     let riderRemit = 0;
     let collections = 0;
     let deposits = 0;
-    const recordedRefunds = await window.wrsmsDB.getAll("Cash_Refunds");
     let refunds = recordedRefunds
-      .filter(refund => DateTimeUtil.toDateOnlyStr(refund.refunded_at) === businessDate)
       .reduce((total, refund) => total + refund.amount, 0);
 
     for (const p of dayPayments) {
@@ -3799,15 +3225,29 @@ class WRSMSApp {
       await this.generateSalesSummaryReport(startDate, endDate);
     } else if (reportType === "product_sales") {
       await this.generateProductSalesReport(startDate, endDate);
-    } else if (reportType === "customer_receivables") {
-      await this.generateCustomerReceivablesReport();
     } else if (reportType === "container_ledger") {
       await this.generateContainerLedgerReport();
     } else if (reportType === "delivery_cod") {
       await this.generateDeliveryCodReport(startDate, endDate);
     } else if (reportType === "expenses_report") {
       await this.generateExpensesReport(startDate, endDate);
+    } else if (reportType === "cash_closing") {
+      await this.generateCashClosingReport(startDate, endDate);
     }
+  }
+
+  async generateCashClosingReport(startDate, endDate) {
+    const closings = await window.wrsmsDB.getAll("Cash_Closings");
+    const rows = closings.filter(row =>
+      (!startDate || row.business_date >= startDate) && (!endDate || row.business_date <= endDate))
+      .map(row => `<tr><td>${row.business_date}</td><td>${Currency.formatPHP(row.expected_cash)}</td>
+        <td>${Currency.formatPHP(row.actual_cash)}</td><td>${Currency.formatPHP(row.variance)}</td></tr>`);
+    document.getElementById("report-render-target").innerHTML = `
+      <h2>Daily Cash Closing</h2>
+      <table class="data-table">
+        <thead><tr><th>Business Date</th><th>Expected Cash</th><th>Counted Cash</th><th>Variance</th></tr></thead>
+        <tbody>${rows.join("") || '<tr><td colspan="4">No saved cash closings for this period.</td></tr>'}</tbody>
+      </table>`;
   }
 
   async generateSalesSummaryReport(startDate, endDate) {
@@ -3892,33 +3332,6 @@ class WRSMSApp {
     // const totalPhysicalCashInflow =
     //   counterCashSales + deliveryCodSales + accountCollections;
 
-    // Calculate Customers' Total On-Account Sum and individual balances
-    let totalCustomerOnAccountSum = 0;
-    const customersWithBalance = [];
-    for (const c of customers) {
-      const bal = await window.wrsmsDB.getCustomerBalance(c.customer_id);
-      if (bal > 0) {
-        totalCustomerOnAccountSum += bal;
-        customersWithBalance.push({ ...c, balance: bal });
-      }
-    }
-
-    // Calculate on-account credit charged during this report period from ledger
-    const periodLedgerCharges = ledger.filter((l) => {
-      const d = l.entry_date ? DateTimeUtil.toDateOnlyStr(l.entry_date) : "";
-      return (
-        l.entry_type === "charge" &&
-        (!startDate || d >= startDate) &&
-        (!endDate || d <= endDate) &&
-        activeCustomerIds.has(l.customer_id) &&
-        (!l.order_id || validOrderIds.has(l.order_id))
-      );
-    });
-    let periodCreditCharged = 0;
-    for (const l of periodLedgerCharges) {
-      periodCreditCharged += Number(l.debit_amount) || 0;
-    }
-
     // Build orders rows in reverse chronological order
     const displayOrders = [...filteredOrders].reverse();
     let rows = "";
@@ -3944,116 +3357,10 @@ class WRSMSApp {
           <td>${DateTimeUtil.formatDateTime(o.created_at)}</td>
           <td><span class="badge badge-neutral">${o.order_type}</span></td>
           <td>${cName}</td>
-          <td><span class="badge ${o.payment_status === "Paid" ? "badge-success" : o.payment_status === "Cancelled" ? "badge-danger" : o.payment_status === "COD-Pending" ? "badge-neutral" : "badge-warning"}">${o.payment_status}</span></td>
+          <td><span class="badge ${o.payment_status === "Paid" ? "badge-success" : o.payment_status === "Cancelled" ? "badge-danger" : o.payment_status === "Pending COD" ? "badge-neutral" : "badge-warning"}">${o.payment_status}</span></td>
           <td><strong>${Currency.formatPHP(o.total_amount)}</strong></td>
           <td><span class="badge ${badgeClass}">${o.order_status}</span></td>
         </tr>
-      `;
-    }
-
-    // Build Customer On-Account Balances Summary Table
-    let customerOnAccountSectionHtml = "";
-    if (customersWithBalance.length > 0) {
-      const custRows = customersWithBalance
-        .sort((a, b) => (b.balance || 0) - (a.balance || 0))
-        .map(
-          (c) => `
-        <tr>
-          <td><strong>${c.full_name}</strong></td>
-          <td><span class="badge badge-neutral">${c.customer_type}</span></td>
-          <td>${c.phone || "-"}</td>
-          <td>${c.address || "-"}</td>
-          <td>${Currency.formatPHP(c.credit_limit || 0)}</td>
-          <td><strong style="color: #dc2626;">${Currency.formatPHP(c.balance)}</strong></td>
-        </tr>
-      `,
-        )
-        .join("");
-
-      customerOnAccountSectionHtml = `
-        <div style="margin-top: 24px; border-top: 1px dashed var(--border-color); padding-top: 16px;">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-            <h3 style="font-size: 15px; color: var(--primary-dark); margin: 0;">Customer On-Account Balances Summary</h3>
-            <span class="badge badge-warning" style="font-size: 12px; padding: 4px 10px;">Total On-Account Sum: ${Currency.formatPHP(totalCustomerOnAccountSum)}</span>
-          </div>
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>Customer Name</th>
-                <th>Type</th>
-                <th>Phone</th>
-                <th>Address</th>
-                <th>Credit Limit</th>
-                <th>Current On-Account Balance</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${custRows}
-            </tbody>
-            <tfoot>
-              <tr style="background: #f8fafc; font-weight: bold;">
-                <td colspan="5" style="text-align: right;">Total On-Account Balance of Customers:</td>
-                <td style="color: #dc2626; font-size: 14px;">${Currency.formatPHP(totalCustomerOnAccountSum)}</td>
-              </tr>
-            </tfoot>
-          </table>
-        </div>
-      `;
-    } else {
-      customerOnAccountSectionHtml = `
-        <div style="margin-top: 24px; border-top: 1px dashed var(--border-color); padding-top: 16px;">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-            <h3 style="font-size: 15px; color: var(--primary-dark); margin: 0;">Customer On-Account Balances Summary</h3>
-            <span class="badge badge-success">₱0.00 Outstanding</span>
-          </div>
-          <p style="color: var(--text-muted); font-size: 13px; margin: 4px 0;">All customer on-account credit balances are fully settled (₱0.00 outstanding).</p>
-        </div>
-      `;
-    }
-
-    // Build account collections breakdown rows
-    const collectionPayments = periodPayments.filter(
-      (p) => p.transaction_type === "account_collection",
-    );
-    let collectionSectionHtml = "";
-    if (collectionPayments.length > 0) {
-      const collRows = [...collectionPayments]
-        .reverse()
-        .map((cp) => {
-          const c = cp.customer_id
-            ? customers.find((x) => x.customer_id === cp.customer_id)
-            : null;
-          return `
-          <tr>
-            <td>${DateTimeUtil.formatDateTime(cp.received_at)}</td>
-            <td><strong>${c ? c.full_name : "Customer"}</strong></td>
-            <td><strong style="color: var(--success);">${Currency.formatPHP(cp.amount)}</strong></td>
-            <td>${cp.reference_note || "Physical cash ledger settlement"}</td>
-          </tr>
-        `;
-        })
-        .join("");
-
-      collectionSectionHtml = `
-        <div style="margin-top: 24px; border-top: 1px dashed var(--border-color); padding-top: 16px;">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-            <h3 style="font-size: 15px; color: var(--primary-dark); margin: 0;">Customer Account Collections Received (Ledger Payments Settled)</h3>
-            <span class="badge badge-success">${Currency.formatPHP(accountCollections)} collected</span>
-          </div>
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>Date / Time</th>
-                <th>Customer Name</th>
-                <th>Cash Amount Settled</th>
-                <th>Payment Reference / Notes</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${collRows}
-            </tbody>
-          </table>
-        </div>
       `;
     }
 
@@ -4073,15 +3380,10 @@ class WRSMSApp {
 
           <div style="background: #f8fafc; padding: 12px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
             <div style="font-size: 12px; color: var(--text-muted);">Physical Cash Collected</div>
-            <strong style="font-size: 18px; color: var(--primary);">${Currency.formatPHP(totalCompleted)}</strong>
+            <strong style="font-size: 18px; color: var(--primary);">${Currency.formatPHP(counterCashSales + deliveryCodSales + accountCollections)}</strong>
             <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">Counter: ${Currency.formatPHP(counterCashSales)} &bull; COD: ${Currency.formatPHP(deliveryCodSales)} &bull; Collections: ${Currency.formatPHP(accountCollections)}</div>
           </div>
 
-          <div style="background: #f8fafc; padding: 12px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
-            <div style="font-size: 12px; color: var(--text-muted);">Customers On-Account Total Sum</div>
-            <strong style="font-size: 18px; color: #d97706;">${Currency.formatPHP(totalCustomerOnAccountSum)}</strong>
-            <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">${customersWithBalance.length} customer(s) &bull; Period Charged: ${Currency.formatPHP(periodCreditCharged)}</div>
-          </div>
           <div style="background: #f8fafc; padding: 12px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
             <div style="font-size: 12px; color: var(--text-muted);">Walk-In vs Delivery</div>
             <strong style="font-size: 18px;">${countWalkIn} / ${countDelivery}</strong>
@@ -4104,8 +3406,6 @@ class WRSMSApp {
             ${rows || '<tr><td colspan="7" style="text-align: center;">No orders in this period.</td></tr>'}
           </tbody>
         </table>
-        ${customerOnAccountSectionHtml}
-        ${collectionSectionHtml}
       </div>
     `;
   }
@@ -4167,54 +3467,6 @@ class WRSMSApp {
               <th>Active Price</th>
               <th>Units Sold</th>
               <th>Gross Revenue</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${rows}
-          </tbody>
-        </table>
-      </div>
-    `;
-  }
-
-  async generateCustomerReceivablesReport() {
-    const customers = await window.wrsmsDB.getAll("Customers");
-
-    let totalDue = 0;
-    let rows = "";
-    for (const c of customers) {
-      const bal = await window.wrsmsDB.getCustomerBalance(c.customer_id);
-      if (bal > 0) totalDue += bal;
-      rows += `
-        <tr>
-          <td><strong>${c.full_name}</strong></td>
-          <td>${c.customer_type}</td>
-          <td>${c.phone}</td>
-          <td>${Currency.formatPHP(c.credit_limit)}</td>
-          <td><strong style="color: ${bal > 0 ? "#dc2626" : "var(--text-main)"};">${Currency.formatPHP(bal)}</strong></td>
-        </tr>
-      `;
-    }
-
-    document.getElementById("report-render-target").innerHTML = `
-      <div style="background: white; padding: 20px;">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
-          <div>
-            <h2 style="font-size: 18px; color: var(--primary-dark);">Customer Receivables &amp; Aging (FR-REP-02)</h2>
-            <p style="font-size: 13px; color: var(--text-muted);">Current outstanding balances approved on-account</p>
-          </div>
-          <div style="font-size: 16px; font-weight: bold; color: #dc2626;">
-            Total Outstanding: ${Currency.formatPHP(totalDue)}
-          </div>
-        </div>
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th>Customer</th>
-              <th>Type</th>
-              <th>Phone</th>
-              <th>Approved Credit Limit</th>
-              <th>Outstanding Receivables</th>
             </tr>
           </thead>
           <tbody>
@@ -4849,7 +4101,7 @@ class WRSMSApp {
     creditBtn?.addEventListener("click", () => {
       if (orderTypeSelect?.value === "Walk-In") {
         this.showToast(
-          "Walk-In Counter orders cannot use On-Account credit. Physical cash is required.",
+          "Walk-In Counter orders cannot use COD (Cash on Delivery). Physical cash is required.",
           "warning",
         );
         return;
@@ -4858,7 +4110,7 @@ class WRSMSApp {
       const custVal = Number(document.getElementById("pos-customer-select")?.value) || 0;
       if (!custVal) {
         this.showToast(
-          "On-Account credit requires a registered customer profile. Please select a customer.",
+          "COD (Cash on Delivery) requires a registered customer profile. Please select a customer.",
           "warning",
         );
         return;
@@ -4943,7 +4195,7 @@ class WRSMSApp {
     });
     document
       .getElementById("btn-save-product")
-      .addEventListener("click", () => this.saveProduct());
+      .addEventListener("click", event => this.runSaveAction(event.currentTarget, () => this.saveProduct()));
 
     // Customer Modal
     document
@@ -4956,24 +4208,18 @@ class WRSMSApp {
         document.getElementById("cust-phone").value = "";
         document.getElementById("cust-address").value = "";
         document.getElementById("cust-landmark").value = "";
-        document.getElementById("cust-credit-limit").value = "0.00";
         document.getElementById("cust-containers-held").value = "0";
         document.getElementById("cust-active").value = "1";
         this.openModal("modal-customer");
       });
     document
       .getElementById("btn-save-customer")
-      .addEventListener("click", () => this.saveCustomer());
+      .addEventListener("click", event => this.runSaveAction(event.currentTarget, () => this.saveCustomer()));
     document
       .getElementById("pos-btn-add-customer")
       ?.addEventListener("click", () => {
         document.getElementById("btn-add-customer").click();
       });
-
-    // Manual Customer Ledger Entry Modal
-    document
-      .getElementById("btn-save-manual-ledger")
-      ?.addEventListener("click", () => this.saveManualLedgerEntry());
 
     // Delivery Riders Modal & Quick Add
     document
@@ -4986,33 +4232,25 @@ class WRSMSApp {
       .getElementById("btn-save-rider")
       ?.addEventListener("click", () => this.saveRider());
 
-    // Collection Modal
-    document
-      .getElementById("btn-submit-collection")
-      .addEventListener("click", event => this.runSaveAction(event.currentTarget, () => this.recordCashCollection()));
-
     // Inventory: Refill, Container Edit, Stock Adjustment & Reset
     document
       .getElementById("btn-record-refill")
       .addEventListener("click", () => this.openRefillModal());
     document
       .getElementById("btn-submit-refill")
-      .addEventListener("click", () => this.recordRefillProduction());
+      .addEventListener("click", event => this.runSaveAction(event.currentTarget, () => this.recordRefillProduction()));
     document
       .getElementById("btn-edit-containers")
       ?.addEventListener("click", () => this.openEditContainersModal());
     document
       .getElementById("btn-save-edit-containers")
-      ?.addEventListener("click", () => this.saveEditContainers());
+      ?.addEventListener("click", event => this.runSaveAction(event.currentTarget, () => this.saveEditContainers()));
     document
       .getElementById("btn-manual-stock-adjust")
       .addEventListener("click", () => this.openStockAdjustModal());
     document
       .getElementById("btn-submit-stock-adjust")
       .addEventListener("click", event => this.runSaveAction(event.currentTarget, () => this.submitStockAdjustment()));
-    document
-      .getElementById("btn-reset-stock-movements")
-      ?.addEventListener("click", () => this.resetStockMovements());
 
     // Delivery: Create Trip & Reconcile
     document

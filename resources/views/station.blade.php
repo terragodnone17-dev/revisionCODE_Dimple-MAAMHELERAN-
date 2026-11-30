@@ -483,39 +483,6 @@
 
               <div class="stat-card">
                 <div class="stat-header">
-                  <span class="stat-label">Customer Receivables</span>
-                  <div
-                    class="stat-icon"
-                    style="background: #fef3c7; color: #d97706"
-                  >
-                    <svg
-                      width="20"
-                      height="20"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="2"
-                    >
-                      <rect
-                        x="2"
-                        y="7"
-                        width="20"
-                        height="14"
-                        rx="2"
-                        ry="2"
-                      ></rect>
-                      <path
-                        d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"
-                      ></path>
-                    </svg>
-                  </div>
-                </div>
-                <div id="stat-receivables" class="stat-value">₱0.00</div>
-                <div class="stat-desc">Outstanding on-account balance</div>
-              </div>
-
-              <div class="stat-card">
-                <div class="stat-header">
                   <span class="stat-label">COD Awaiting Remittance</span>
                   <div
                     class="stat-icon"
@@ -912,7 +879,7 @@
                           class="btn btn-secondary btn-sm"
                           style="flex: 1"
                         >
-                          On-Account Credit
+                          COD (Cash on Delivery)
                         </button>
                       </div>
                     </div>
@@ -970,8 +937,7 @@
                         margin-bottom: 8px;
                       "
                     >
-                      Order will be recorded as a receivable charge on customer
-                      ledger. (Physical cash collection recorded when paid).
+                      Payment stays pending until the administrator confirms the rider’s cash remittance.
                     </div>
 
 
@@ -1132,8 +1098,7 @@
                       <th>Type</th>
                       <th>Phone</th>
                       <th>Address / Landmark</th>
-                      <th>Credit Limit</th>
-                      <th>Receivables Due</th>
+                      <th>Status</th>
                       <th>Containers Held</th>
                       <th>Actions</th>
                     </tr>
@@ -1259,7 +1224,7 @@
                   "
                 >
                   <div style="font-size: 12px; color: #caf0f8">
-                    Damaged / Lost
+                    Damaged <small>· Lost <span id="inv-cnt-lost">0</span></small>
                   </div>
                   <div
                     id="inv-cnt-damaged"
@@ -1314,27 +1279,6 @@
                 <h3 class="card-title">
                   Stock Movement History (Traceable Log)
                 </h3>
-                <button
-                  id="btn-reset-stock-movements"
-                  class="btn btn-danger btn-sm"
-                  title="Reset Traceable Log"
-                >
-                  <svg
-                    width="13"
-                    height="13"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    style="margin-right: 4px; vertical-align: -1px"
-                  >
-                    <path
-                      d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"
-                    ></path>
-                    <path d="M3 3v5h5"></path>
-                  </svg>
-                  Reset Traceable Log
-                </button>
               </div>
               <div class="table-responsive">
                 <table class="data-table">
@@ -1756,9 +1700,6 @@
                     <option value="product_sales">
                       Product Sales Performance
                     </option>
-                    <option value="customer_receivables">
-                      Customer Receivables &amp; Aging
-                    </option>
                     <option value="container_ledger">
                       Container Custody &amp; Balance Report
                     </option>
@@ -1768,6 +1709,7 @@
                     <option value="expenses_report">
                       Station Expenses Report
                     </option>
+                    <option value="cash_closing">Daily Cash Closing</option>
                   </select>
                 </div>
                 <div>
@@ -2213,7 +2155,7 @@
               <input type="number" id="edit-cnt-held" class="form-input" min="0" required />
             </div>
             <div class="form-group">
-              <label class="form-label required" for="edit-cnt-damaged">Damaged / Lost Units</label>
+              <label class="form-label required" for="edit-cnt-damaged">Damaged Units</label>
               <input type="number" id="edit-cnt-damaged" class="form-input" min="0" required />
             </div>
             <div class="form-group">
@@ -2431,20 +2373,6 @@
             </div>
             <div class="form-row">
               <div class="form-group">
-                <label class="form-label" for="cust-credit-limit"
-                  >Approved Credit Limit (PHP)</label
-                >
-                <input
-                  type="number"
-                  id="cust-credit-limit"
-                  class="form-input"
-                  placeholder="0.00"
-                  step="0.01"
-                  min="0"
-                  value="0.00"
-                />
-              </div>
-              <div class="form-group">
                 <label class="form-label" for="cust-containers-held"
                   >Containers Held (Units)</label
                 >
@@ -2476,94 +2404,6 @@
           </button>
           <button id="btn-save-customer" class="btn btn-primary btn-sm">
             Save Customer Profile
-          </button>
-        </div>
-      </div>
-    </div>
-
-    <!-- Modal: Record Cash Collection (Settle Receivables) -->
-    <div id="modal-collection" class="modal-backdrop">
-      <div class="modal-dialog" style="max-width: 480px">
-        <div class="modal-header">
-          <h4 class="modal-title">
-            Record Physical Cash Collection (FR-CUST-07)
-          </h4>
-          <button
-            class="modal-close"
-            onclick="window.wrsmsApp.closeModal('modal-collection')"
-          >
-            &times;
-          </button>
-        </div>
-        <div class="modal-body">
-          <p
-            style="
-              font-size: 13px;
-              color: var(--text-muted);
-              margin-bottom: 12px;
-            "
-          >
-            Record physical cash collected from a customer to settle their
-            outstanding on-account balance.
-          </p>
-          <input type="hidden" id="coll-cust-id" value="" />
-          <div class="form-group">
-            <label class="form-label">Customer</label>
-            <input
-              type="text"
-              id="coll-cust-name"
-              class="form-input"
-              readonly
-              style="background: #f8fafc; font-weight: 600"
-            />
-          </div>
-          <div class="form-row">
-            <div class="form-group">
-              <label class="form-label">Current Outstanding Balance</label>
-              <input
-                type="text"
-                id="coll-balance-due"
-                class="form-input"
-                readonly
-                style="background: #f8fafc; font-weight: 700; color: #dc2626"
-              />
-            </div>
-            <div class="form-group">
-              <label class="form-label required" for="coll-amount"
-                >Cash Collected (PHP)</label
-              >
-              <input
-                type="number"
-                id="coll-amount"
-                class="form-input"
-                placeholder="0.00"
-                step="0.01"
-                min="0.01"
-                required
-              />
-            </div>
-          </div>
-          <div class="form-group">
-            <label class="form-label" for="coll-notes"
-              >Payment Notes / Receipt Reference</label
-            >
-            <input
-              type="text"
-              id="coll-notes"
-              class="form-input"
-              placeholder="e.g. Settle partial balance in cash"
-            />
-          </div>
-        </div>
-        <div class="modal-footer">
-          <button
-            class="btn btn-secondary btn-sm"
-            onclick="window.wrsmsApp.closeModal('modal-collection')"
-          >
-            Cancel
-          </button>
-          <button id="btn-submit-collection" class="btn btn-success btn-sm">
-            Record Physical Cash Collection
           </button>
         </div>
       </div>
@@ -3298,199 +3138,6 @@
           </button>
           <button id="btn-save-rider" class="btn btn-primary btn-sm">
             Save Rider Contact
-          </button>
-        </div>
-      </div>
-    </div>
-
-    <!-- Modal: Customer Account Ledger Details (FR-CUST) -->
-    <div id="modal-customer-ledger" class="modal-backdrop">
-      <div class="modal-dialog" style="max-width: 780px">
-        <div class="modal-header">
-          <div>
-            <h4 id="cust-ledger-title" class="modal-title">
-              Customer Account Ledger &amp; History
-            </h4>
-            <span
-              id="cust-ledger-subtitle"
-              style="font-size: 12px; color: var(--text-muted)"
-            ></span>
-          </div>
-          <button
-            class="modal-close"
-            onclick="window.wrsmsApp.closeModal('modal-customer-ledger')"
-          >
-            &times;
-          </button>
-        </div>
-        <div class="modal-body">
-          <!-- Customer Info Summary Card -->
-          <div
-            style="
-              display: grid;
-              grid-template-columns: repeat(4, 1fr);
-              gap: 10px;
-              background: #f8fafc;
-              border: 1px solid var(--border-color);
-              border-radius: var(--radius-sm);
-              padding: 12px;
-              margin-bottom: 14px;
-              font-size: 12px;
-            "
-          >
-            <div>
-              <span style="color: var(--text-muted)">Contact Phone:</span>
-              <div id="cust-ledger-phone" style="font-weight: 600">-</div>
-            </div>
-            <div>
-              <span style="color: var(--text-muted)">Credit Limit:</span>
-              <div id="cust-ledger-credit-limit" style="font-weight: 600">
-                ₱0.00
-              </div>
-            </div>
-            <div>
-              <span style="color: var(--text-muted)">Current Balance Due:</span>
-              <div
-                id="cust-ledger-balance"
-                style="font-weight: 700; color: #dc2626"
-              >
-                ₱0.00
-              </div>
-            </div>
-            <div>
-              <span style="color: var(--text-muted)">Bottles in Custody:</span>
-              <div
-                id="cust-ledger-containers"
-                style="font-weight: 700; color: #0284c7"
-              >
-                0 unit(s)
-              </div>
-            </div>
-          </div>
-
-          <div
-            style="
-              display: flex;
-              justify-content: space-between;
-              align-items: center;
-              margin-bottom: 8px;
-            "
-          >
-            <h5 style="margin: 0; font-size: 13.5px">
-              Traceable Ledger Entries (Receivables &amp; Collections)
-            </h5>
-            <div style="display: flex; gap: 6px">
-              <button
-                id="btn-add-ledger-entry"
-                class="btn btn-secondary btn-sm"
-              >
-                + Add Manual Charge / Adjustment
-              </button>
-              <button
-                id="btn-ledger-collect-cash"
-                class="btn btn-success btn-sm"
-              >
-                Collect Cash
-              </button>
-            </div>
-          </div>
-
-          <div
-            class="table-responsive"
-            style="max-height: 280px; overflow-y: auto"
-          >
-            <table class="data-table" style="font-size: 12px">
-              <thead>
-                <tr>
-                  <th>Date / Time</th>
-                  <th>Type</th>
-                  <th>Order #</th>
-                  <th>Debit (Charge)</th>
-                  <th>Credit (Payment)</th>
-                  <th>Notes / Details</th>
-                  <th>Action</th>
-                </tr>
-              </thead>
-              <tbody id="cust-ledger-table-body">
-                <!-- Rendered ledger entries -->
-              </tbody>
-            </table>
-          </div>
-        </div>
-        <div class="modal-footer">
-          <button
-            class="btn btn-secondary btn-sm"
-            onclick="window.wrsmsApp.closeModal('modal-customer-ledger')"
-          >
-            Close
-          </button>
-        </div>
-      </div>
-    </div>
-
-    <!-- Modal: Add Manual Customer Ledger Entry -->
-    <div id="modal-add-ledger-entry" class="modal-backdrop">
-      <div class="modal-dialog" style="max-width: 480px">
-        <div class="modal-header">
-          <h4 class="modal-title">Add Customer Ledger Adjustment (FR-CUST)</h4>
-          <button
-            class="modal-close"
-            onclick="window.wrsmsApp.closeModal('modal-add-ledger-entry')"
-          >
-            &times;
-          </button>
-        </div>
-        <div class="modal-body">
-          <input type="hidden" id="manual-ledger-cust-id" value="" />
-          <div class="form-group">
-            <label class="form-label required" for="manual-ledger-type"
-              >Entry Type</label
-            >
-            <select id="manual-ledger-type" class="form-select" required>
-              <option value="charge">
-                Manual Charge / Debit (Increases Balance Due)
-              </option>
-              <option value="adjustment">
-                Credit / Balance Reduction (Decreases Balance Due)
-              </option>
-            </select>
-          </div>
-          <div class="form-group">
-            <label class="form-label required" for="manual-ledger-amount"
-              >Amount (PHP)</label
-            >
-            <input
-              type="number"
-              id="manual-ledger-amount"
-              class="form-input"
-              placeholder="0.00"
-              step="0.01"
-              min="0.01"
-              required
-            />
-          </div>
-          <div class="form-group">
-            <label class="form-label required" for="manual-ledger-notes"
-              >Mandatory Reason / Notes</label
-            >
-            <input
-              type="text"
-              id="manual-ledger-notes"
-              class="form-input"
-              placeholder="e.g. Special bulk order adjustment, promotional credit, correction"
-              required
-            />
-          </div>
-        </div>
-        <div class="modal-footer">
-          <button
-            class="btn btn-secondary btn-sm"
-            onclick="window.wrsmsApp.closeModal('modal-add-ledger-entry')"
-          >
-            Cancel
-          </button>
-          <button id="btn-save-manual-ledger" class="btn btn-primary btn-sm">
-            Save Ledger Entry
           </button>
         </div>
       </div>
