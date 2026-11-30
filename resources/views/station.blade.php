@@ -50,6 +50,11 @@
               autocomplete="current-password"
             />
           </div>
+          <div class="form-group" hidden>
+            <label class="form-label" for="login-replacement">New Administrator Password</label>
+            <input id="login-replacement" type="password" class="form-input"
+              minlength="8" maxlength="72" autocomplete="new-password" />
+          </div>
           <button
             type="submit"
             id="btn-login-submit"
@@ -875,7 +880,7 @@
                           Physical Cash
                         </button>
                         <button
-                          id="pos-pay-credit-btn"
+                          id="pos-pay-cod-btn"
                           class="btn btn-secondary btn-sm"
                           style="flex: 1"
                         >
@@ -926,7 +931,7 @@
 
                     <!-- Credit Sale Notice -->
                     <div
-                      id="pos-credit-notice"
+                      id="pos-cod-notice"
                       style="
                         display: none;
                         font-size: 12px;
@@ -984,11 +989,11 @@
                     style="width: 150px"
                   >
                     <option value="all">All Statuses</option>
-                    <option value="Pending">Pending</option>
-                    <option value="Preparing">Preparing</option>
-                    <option value="Dispatched">Dispatched</option>
-                    <option value="Completed">Completed</option>
-                    <option value="Cancelled">Cancelled</option>
+                    <option value="pending">Pending</option>
+                    <option value="preparing">Preparing</option>
+                    <option value="dispatched">Dispatched</option>
+                    <option value="completed">Completed</option>
+                    <option value="cancelled">Cancelled</option><option value="voided">Voided</option>
                   </select>
                 </div>
               </div>
@@ -1432,7 +1437,7 @@
                   "
                 >
                   Expected Cash = Opening Float + Cash Sales Received + Accepted
-                  Rider COD + Cash Account Collections + Container Deposits -
+                  Rider COD + Verified Container Deposits -
                   Cash Refunds - Drawer-Paid Expenses
                 </div>
               </div>
@@ -1710,6 +1715,8 @@
                       Station Expenses Report
                     </option>
                     <option value="cash_closing">Daily Cash Closing</option>
+                    <option value="order_status">Order Status</option>
+                    <option value="stock_movements">Inventory Stock Movements</option>
                   </select>
                 </div>
                 <div>

@@ -37,7 +37,8 @@ final class StationController
 
     public function login(Request $request)
     {
-        $input = $request->validate(['username' => 'required|string|max:100', 'password' => 'required|string|max:255']);
+        $input = $request->validate(['username' => 'required|string|max:100', 'password' => 'required|string|max:255',
+            'replacement' => 'nullable|string|min:8|max:72|different:password']);
         $key = 'station-login:'.$request->ip();
         abort_if(RateLimiter::tooManyAttempts($key, 5), 429, 'Too many attempts. Try again in 15 minutes.');
         $admin = DB::table('Admin_Account')->where('username', trim($input['username']))->where('is_active', 1)->first();
@@ -46,7 +47,16 @@ final class StationController
             abort(422, 'Invalid administrator credentials.');
         }
 
-        DB::transaction(function () use ($admin) {
+        $defaultPassword = $input['password'] === 'admin123';
+        if ($defaultPassword && empty($input['replacement'])) {
+            return response()->json(['password_change_required' => true]);
+        }
+        DB::transaction(function () use ($admin, $input, $defaultPassword) {
+            if ($defaultPassword) {
+                DB::table('Admin_Account')->where('admin_id', $admin->admin_id)
+                    ->update(['password_hash' => Hash::make($input['replacement'])]);
+                $this->data->audit('PASSWORD_CHANGE', 'Admin_Account', $admin->username, 'Default password replaced at sign-in.');
+            }
             DB::table('Admin_Account')->where('admin_id', $admin->admin_id)->update(['last_login_at' => now()->toISOString()]);
             $this->data->audit('ADMIN_LOGIN', 'Admin_Account', $admin->username, 'Administrator signed in.');
         });
@@ -70,6 +80,7 @@ final class StationController
         $admin = $this->admin($request);
         $input = $request->validate(['current' => 'required|string|max:255', 'password' => 'required|string|min:8|max:72']);
         abort_unless(Hash::check($input['current'], $admin->password_hash), 422, 'Current password is incorrect.');
+        abort_if($input['password'] === 'admin123', 422, 'Choose a password other than the default.');
         DB::transaction(function () use ($admin, $input) {
             DB::table('Admin_Account')->where('admin_id', $admin->admin_id)->update(['password_hash' => Hash::make($input['password'])]);
             $this->data->audit('PASSWORD_CHANGE', 'Admin_Account', $admin->username, 'Administrator changed password.');
@@ -91,6 +102,22 @@ final class StationController
             return DB::transaction(function () use ($input, $admin) {
                 abort_if($this->data->snapshot()['revision'] !== $input['revision'], 409, 'Station data changed. Reopen the form and try again.');
                 foreach ($input['changes'] as $change) {
+                    if (($change['table'] ?? null) === 'Orders' && ($change['action'] ?? null) === 'update'
+                        && in_array($change['row']['order_status'] ?? null, ['cancelled', 'voided'], true)) {
+                        $order = DB::table('Orders')->where('order_id', $change['id'] ?? 0)->first();
+                        $isCompleted = ($order->order_status ?? null) === 'completed';
+                        $action = $isCompleted ? 'ORDER_VOID' : 'ORDER_CANCEL';
+                        $documented = collect($input['changes'])->contains(fn ($entry) =>
+                            ($entry['table'] ?? null) === 'Audit_Logs' && ($entry['action'] ?? null) === 'insert'
+                            && ($entry['row']['action_type'] ?? null) === $action
+                            && ($entry['row']['entity_name'] ?? null) === 'Orders'
+                            && ($entry['row']['record_id'] ?? null) === ($order->order_number ?? null)
+                            && is_string($entry['row']['reason'] ?? null) && trim($entry['row']['reason']) !== '');
+                        abort_unless($order && !in_array($order->order_status, ['cancelled', 'voided'], true)
+                            && $change['row']['order_status'] === ($isCompleted ? 'voided' : 'cancelled')
+                            && ($change['row']['payment_status'] ?? null) === 'voided' && $documented,
+                            422, 'Record a reason for the order cancellation or completed-order reversal.');
+                    }
                     $this->data->apply($change, (int) $admin->admin_id);
                 }
                 return $this->data->snapshot();
@@ -120,6 +147,7 @@ final class StationController
             }, 'WRMS.sqlite', ['Content-Type' => 'application/x-sqlite3', 'Cache-Control' => 'no-store']);
         } catch (\Throwable $error) {
             unlink($path);
+            $this->data->audit('BACKUP_FAILED', 'Database', 'WRMS.sqlite', 'SQLite export failed.');
             throw $error;
         }
     }
@@ -127,11 +155,10 @@ final class StationController
     public function restore(Request $request)
     {
         $this->admin($request);
-        $request->validate(['backup' => 'required|file|max:20480']);
-        $file = $request->file('backup')->getRealPath();
-        $header = file_get_contents($file, false, null, 0, 16);
-
         try {
+            $request->validate(['backup' => 'required|file|max:20480', 'confirmed' => 'accepted']);
+            $file = $request->file('backup')->getRealPath();
+            $header = file_get_contents($file, false, null, 0, 16);
             if ($header === "SQLite format 3\0") {
                 $source = new PDO('sqlite:'.$file, options: [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
                 $source->exec('PRAGMA trusted_schema = OFF');
@@ -166,6 +193,17 @@ final class StationController
                 }
                 foreach (StationData::KEYS as $table => $key) {
                     foreach ($tables[$table] ?? [] as $record) {
+                        if ($table === 'Orders') {
+                            $record['order_status'] = strtolower($record['order_status'] ?? '');
+                            $record['payment_status'] = match ($record['payment_status'] ?? null) {
+                                'Paid' => 'paid_cash',
+                                'On-Account', 'Pending COD' => 'unpaid_pending_cod',
+                                default => $record['payment_status'] ?? null,
+                            };
+                            if ($record['order_status'] === 'cancelled') {
+                                $record['payment_status'] = 'voided';
+                            }
+                        }
                         if ($table === 'Audit_Logs') {
                             unset($record[$key]);
                             if (DB::table($table)->where($record)->exists()) {
@@ -178,7 +216,11 @@ final class StationController
                 $this->data->audit('BACKUP_RESTORED', 'Database', 'ALL', 'Station records restored. Laravel credentials retained.');
             }, 3);
         } catch (\PDOException | \JsonException $error) {
+            $this->data->audit('RESTORE_FAILED', 'Database', 'ALL', 'Backup was unreadable or contained invalid records.');
             abort(422, 'Backup could not be read or contains invalid station records.');
+        } catch (\Throwable $error) {
+            $this->data->audit('RESTORE_FAILED', 'Database', 'ALL', 'Restore did not complete.');
+            throw $error;
         }
 
         return response()->json(['restored' => true]);

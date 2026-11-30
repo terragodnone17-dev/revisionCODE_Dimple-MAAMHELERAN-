@@ -143,6 +143,7 @@ class StationDatabase extends StationReadModel {
   async restoreFromBackup(input) {
     const binary = input instanceof ArrayBuffer;
     const form = new FormData();
+    form.append("confirmed", "1");
     form.append("backup", new Blob([input]), binary ? "WRMS.sqlite" : "WRMS.json");
     await stationRequest("restore", { method: "POST", data: form });
     await this.reload();

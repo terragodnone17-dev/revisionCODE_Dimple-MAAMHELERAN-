@@ -18,10 +18,12 @@ class StationAuth {
     return true;
   }
 
-  async login(username, password) {
-    const { user } = await stationRequest("login", { method: "POST", data: { username, password } });
+  async login(username, password, replacement) {
+    const { user, password_change_required } = await stationRequest("login", { method: "POST", data: { username, password, replacement } });
+    if (password_change_required) return false;
     this.startSession(user);
     await window.wrsmsDB.reload();
+    return true;
   }
 
   startSession(user) {

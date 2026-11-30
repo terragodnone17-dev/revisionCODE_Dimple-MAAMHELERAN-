@@ -68,8 +68,12 @@ final class StationData
         $row = $change['row'] ?? [];
         abort_unless(is_array($row) && !array_diff(array_keys($row), $this->columns($table)), 422, 'Invalid record fields.');
         abort_if($table === 'Audit_Logs' && $action !== 'insert', 422, 'Audit entries are read-only.');
-        abort_if(in_array($table, ['Products', 'Customers'], true) && $action === 'delete',
-            422, 'Deactivate this record to preserve its history.');
+        abort_if(in_array($table, ['Products', 'Customers', 'Orders', 'Order_Items', 'Payments', 'Inventory_Movements', 'Container_Ledger'], true)
+            && $action === 'delete', 422, 'This record must be retained for station history.');
+        abort_if($table === 'Customer_Account_Ledger', 422, 'Customer credit workflows are disabled.');
+        abort_if($table === 'Payments' && $action !== 'insert', 422, 'Record a cash correction instead of changing a payment.');
+        abort_if($table === 'Customers' && array_key_exists('credit_limit', $row),
+            422, 'Credit limits are disabled.');
 
         $query = DB::table($table);
         if ($table === 'Products') {
@@ -85,29 +89,62 @@ final class StationData
                 $row['admin_id'] = $adminId;
             }
             if ($table === 'Orders') {
-                abort_if(($row['payment_status'] ?? null) === 'On-Account', 422, 'Use cash or delivery COD for new orders.');
+                abort_unless(($row['payment_status'] ?? null) === 'paid_cash' ||
+                    (($row['payment_status'] ?? null) === 'unpaid_pending_cod' && ($row['order_type'] ?? null) === 'Delivery'),
+                    422, 'Use cash or delivery COD for new orders.');
+            }
+            if ($table === 'Payments') {
+                abort_if(in_array($row['transaction_type'] ?? null, ['account_collection', 'container_deposit'], true),
+                    422, 'Credit collections and unverified deposits are disabled.');
+                $amount = $row['amount'] ?? null;
+                $tendered = $row['cash_tendered'] ?? null;
+                $changeDue = $row['change_due'] ?? 0;
+                abort_unless(is_int($amount) && is_int($tendered) && is_int($changeDue)
+                    && $amount >= 0 && $tendered >= $amount && $changeDue === $tendered - $amount,
+                    422, 'Enter valid cash tendered and change amounts.');
             }
             if ($table === 'Order_Items') {
                 abort_unless(is_int($row['quantity'] ?? null) && $row['quantity'] > 0,
                     422, 'Order quantity must be a positive whole number.');
+                $price = $row['unit_price_at_sale'] ?? null;
+                abort_unless(is_int($price) && $price >= 0 && ($row['line_total'] ?? null) === $price * $row['quantity'],
+                    422, 'The order line price or total is invalid.');
                 abort_if(($row['swap_type'] ?? null) === 'borrow_deposit', 422, 'New container deposits are disabled.');
             }
             if ($table === 'Inventory_Movements') {
                 $productId = $row['product_id'] ?? null;
                 $quantity = $row['quantity'] ?? null;
                 abort_unless(is_int($productId) && is_int($quantity) && $quantity > 0, 422, 'Enter a positive whole stock quantity.');
+                abort_unless(is_string($row['reason'] ?? null) && trim($row['reason']) !== '', 422, 'Enter a stock movement reason.');
+                if (in_array($row['movement_type'] ?? null, ['production_refill', 'empty_manual_sub'], true)) {
+                    $returned = DB::table('Container_Ledger')->whereIn('movement_type', ['swap_1to1', 'return_received'])->sum('qty_returned');
+                    $reversed = DB::table('Container_Ledger')->where('movement_type', 'manual_adjustment')->whereNotNull('order_id')->sum('qty_issued');
+                    $damaged = DB::table('Container_Ledger')->where('movement_type', 'damaged')->selectRaw('COALESCE(SUM(CASE WHEN qty_returned > 0 THEN qty_returned ELSE 1 END), 0) AS units')->value('units');
+                    $added = $query->clone()->whereIn('movement_type', ['empty_return', 'empty_manual_add'])->sum('quantity');
+                    $used = $query->clone()->whereIn('movement_type', ['production_refill', 'empty_manual_sub'])->sum('quantity');
+                    abort_if($quantity > 45 + $returned + $added - $reversed - $damaged - $used,
+                        422, 'There are not enough empty containers for this movement.');
+                }
             }
             if ($table === 'Inventory_Movements' &&
-                in_array($row['movement_type'] ?? null, ['sale_deduction', 'manual_subtract', 'damage', 'loss'], true)) {
+                in_array($row['movement_type'] ?? null, ['sale_deduction', 'manual_add', 'manual_subtract', 'damage', 'loss', 'production_refill'], true)) {
                 $product = DB::table('Products')->where('product_id', $productId)->first();
-                abort_unless($product && $product->is_active && $product->tracks_stock, 422, 'The stock item is unavailable.');
+                $type = $row['movement_type'];
+                $reversal = $type === 'manual_add' && !empty($row['related_order_id']);
+                abort_unless($product && ($reversal || ($product->is_active && $product->tracks_stock)),
+                    422, 'The stock item is unavailable.');
+                abort_if($type === 'production_refill' && $product->category !== 'Refill', 422, 'Select a refill product.');
                 $stock = DB::table('Inventory_Movements')->where('product_id', $productId)->selectRaw(
                     "COALESCE(SUM(CASE
                         WHEN movement_type IN ('production_refill', 'initial_stock', 'manual_add', 'customer_return') THEN quantity
                         WHEN movement_type IN ('sale_deduction', 'damage', 'loss', 'manual_subtract') THEN -quantity
                         ELSE 0 END), 0) AS units"
                 )->first()->units;
-                abort_if($quantity > $stock, 422, 'Insufficient stock for '.$product->name.'.');
+                $delta = in_array($type, ['manual_add', 'production_refill'], true) ? $quantity : -$quantity;
+                abort_if($stock + $delta < 0, 422, 'Insufficient stock for '.$product->name.'.');
+                $row['previous_qty'] = (int) $stock;
+                $row['adjusted_qty'] = $delta;
+                $row['new_qty'] = $stock + $delta;
             }
             $query->insert($row);
             return;

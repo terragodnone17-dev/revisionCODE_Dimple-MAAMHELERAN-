@@ -19,6 +19,7 @@
 /storage/*.key
 /storage/pail
 /vendor
+/database/wrms-pre-v12-*.sqlite
 Homestead.json
 Homestead.yaml
 Thumbs.db
