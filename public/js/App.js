@@ -619,7 +619,7 @@ class WRSMSApp {
             ${
               ["Refill", "Container"].includes(item.category)
                 ? `
-              <select class="form-select" style="font-size: 11.5px; padding: 3px 6px; width: auto;" onchange="window.wrsmsApp.updateCartSwapType(${item.product_id}, this.value)">
+              <select class="form-select pos-container-option" aria-label="Container transaction" onchange="window.wrsmsApp.updateCartSwapType(${item.product_id}, this.value)">
                 <option value="swap_1to1" ${item.swap_type === "swap_1to1" ? "selected" : ""}>1-to-1 Swap (₱0)</option>
                 <option value="purchase_new" ${item.swap_type === "purchase_new" ? "selected" : ""}>Bought New Bottle${item.category === "Refill" ? " (add bottle separately)" : ""}</option>
               </select>

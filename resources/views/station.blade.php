@@ -741,7 +741,7 @@
               <!-- Checkout / Cart Side -->
               <div class="pos-cart-panel">
                 <div class="pos-cart-header">
-                  <div class="form-row" style="margin-bottom: 8px">
+                  <div class="form-row pos-checkout-fields" style="margin-bottom: 8px">
                     <div>
                       <label
                         class="form-label"
@@ -772,11 +772,11 @@
                         placeholder="Search name or phone"
                         autocomplete="off"
                       />
-                      <div style="display: flex; gap: 4px">
+                      <div class="pos-customer-controls">
                         <select
                           id="pos-customer-select"
                           class="form-select"
-                          style="padding: 6px 10px; font-size: 12.5px; flex: 1"
+                          style="padding: 6px 10px; font-size: 12.5px"
                         >
                           <option value="0">Walk-In Guest (No Profile)</option>
                         </select>
