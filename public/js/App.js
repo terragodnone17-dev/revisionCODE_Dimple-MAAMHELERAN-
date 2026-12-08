@@ -510,9 +510,10 @@ class WRSMSApp {
     if (existing) {
       existing.quantity += 1;
     } else {
-      // Default container swap option: for refills -> 1-to-1 swap; others -> no_container
-      const defaultSwap =
-        prod.category === "Refill" ? "swap_1to1" : "no_container";
+      const defaultSwap = {
+        Refill: "swap_1to1",
+        Container: "purchase_new",
+      }[prod.category] ?? "no_container";
       this.cart.push({
         product_id: prod.product_id,
         name: prod.name,
@@ -616,11 +617,11 @@ class WRSMSApp {
               <button class="qty-btn" onclick="window.wrsmsApp.updateCartQty(${item.product_id}, 1)">&plus;</button>
             </div>
             ${
-              item.category === "Refill"
+              ["Refill", "Container"].includes(item.category)
                 ? `
               <select class="form-select" style="font-size: 11.5px; padding: 3px 6px; width: auto;" onchange="window.wrsmsApp.updateCartSwapType(${item.product_id}, this.value)">
                 <option value="swap_1to1" ${item.swap_type === "swap_1to1" ? "selected" : ""}>1-to-1 Swap (₱0)</option>
-                <option value="purchase_new" ${item.swap_type === "purchase_new" ? "selected" : ""}>Bought New Bottle</option>
+                <option value="purchase_new" ${item.swap_type === "purchase_new" ? "selected" : ""}>Bought New Bottle${item.category === "Refill" ? " (add bottle separately)" : ""}</option>
               </select>
             `
                 : `<span style="font-size: 11px; color: var(--text-muted);">${item.unit}</span>`
@@ -721,6 +722,14 @@ class WRSMSApp {
     }
 
     const cart = this.cart.map(item => ({ ...item }));
+    const newBottleRefills = cart.filter(item => item.category === "Refill" && item.swap_type === "purchase_new")
+      .reduce((sum, item) => sum + item.quantity, 0);
+    const purchasedBottles = cart.filter(item => item.category === "Container" && item.swap_type === "purchase_new")
+      .reduce((sum, item) => sum + item.quantity, 0);
+    if (newBottleRefills > purchasedBottles) {
+      this.showToast("Add a Container product set to Bought New Bottle for each refill sold with a new bottle.", "warning");
+      return;
+    }
     const paymentMode = this.cartPaymentMode;
     const discount = this.cartDiscount;
     const discountReason = this.cartDiscountReason;
@@ -846,7 +855,7 @@ class WRSMSApp {
         }
 
         // Reusable Container movements (FR-INV-03, FR-INV-04)
-        if (item.category === "Refill" || item.category === "Container") {
+        if (["Refill", "Container"].includes(item.category) && item.swap_type !== "purchase_new") {
           const isSwap = item.swap_type === "swap_1to1";
           const isBorrowed = item.swap_type === "borrow_deposit";
           await db.insert("Container_Ledger", {
@@ -1368,7 +1377,7 @@ class WRSMSApp {
       document.getElementById("prod-price").value = Currency.toPesos(
         p.unit_price,
       );
-      document.getElementById("prod-min-stock").value = p.minimum_stock || 10;
+      document.getElementById("prod-min-stock").value = p.minimum_stock ?? 10;
       document.getElementById("prod-tracks-stock").value = p.tracks_stock
         ? "1"
         : "0";
@@ -2858,8 +2867,6 @@ class WRSMSApp {
       Currency.formatPHP(counterCash);
     document.getElementById("cash-reg-cod").textContent =
       Currency.formatPHP(riderCod);
-    document.getElementById("cash-reg-collections").textContent =
-      Currency.formatPHP(0);
     document.getElementById("cash-reg-deposits").textContent =
       Currency.formatPHP(deposits);
     document.getElementById("cash-reg-expenses").textContent =
@@ -3199,8 +3206,6 @@ class WRSMSApp {
       Currency.formatPHP(counterCash);
     document.getElementById("close-disp-cod").textContent =
       Currency.formatPHP(riderRemit);
-    document.getElementById("close-disp-colls").textContent =
-      Currency.formatPHP(0);
     document.getElementById("close-disp-deposits").textContent =
       Currency.formatPHP(deposits);
     document.getElementById("close-disp-refunds").textContent =
@@ -3231,7 +3236,6 @@ class WRSMSApp {
       opening_float: floatCentavos,
       cash_receipts: counterCash,
       accepted_rider_remittance: riderRemit,
-      account_collections: 0,
       deposits,
       cash_refunds: refunds,
       drawer_expenses: drawerExp,
@@ -3334,10 +3338,11 @@ class WRSMSApp {
           <span>(+) Accepted Rider Remittance:</span>
           <span>${Currency.formatPHP(closing.accepted_rider_remittance)}</span>
         </div>
+        ${closing.account_collections > 0 ? `
         <div class="receipt-row">
-          <span>(+) Account Collections (Ledger Paid):</span>
+          <span>(+) Cash Account Collections (Historical):</span>
           <span>${Currency.formatPHP(closing.account_collections)}</span>
-        </div>
+        </div>` : ""}
         <div class="receipt-row">
           <span>(+) Container Deposits:</span>
           <span>${Currency.formatPHP(closing.deposits)}</span>

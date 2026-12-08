@@ -1542,29 +1542,6 @@
                   "
                 >
                   <span style="font-size: 11.5px; color: var(--text-muted)"
-                    >Account Collections (Cash)</span
-                  >
-                  <div
-                    id="cash-reg-collections"
-                    style="
-                      font-size: 18px;
-                      font-weight: 700;
-                      color: #0284c7;
-                      margin-top: 2px;
-                    "
-                  >
-                    ₱0.00
-                  </div>
-                </div>
-                <div
-                  style="
-                    background: white;
-                    border: 1px solid var(--border-color);
-                    padding: 12px;
-                    border-radius: var(--radius-sm);
-                  "
-                >
-                  <span style="font-size: 11.5px; color: var(--text-muted)"
                     >Container Deposits (Cash)</span
                   >
                   <div
@@ -2976,16 +2953,6 @@
             >
               <span>(+) Accepted Rider Remittance:</span>
               <strong id="close-disp-cod">₱0.00</strong>
-            </div>
-            <div
-              style="
-                display: flex;
-                justify-content: space-between;
-                margin-bottom: 4px;
-              "
-            >
-              <span>(+) Cash Account Collections:</span>
-              <strong id="close-disp-colls">₱0.00</strong>
             </div>
             <div
               style="

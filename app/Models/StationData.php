@@ -76,6 +76,10 @@ final class StationData
         abort_if($table === 'Customers' && array_key_exists('credit_limit', $row),
             422, 'Credit limits are disabled.');
 
+        if ($table === 'Cash_Closings' && in_array($action, ['insert', 'update'], true)) {
+            $row['account_collections'] = 0;
+        }
+
         $query = DB::table($table);
         if ($table === 'Products') {
             foreach (['unit_price', 'minimum_stock'] as $field) {
