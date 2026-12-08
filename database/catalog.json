@@ -4,7 +4,7 @@
       "name": "5-Gallon Purified Water Refill (Round Container)",
       "category": "Refill",
       "unit": "5-Gal Round",
-      "unit_price": 3000,
+      "unit_price": 30,
       "tracks_stock": 1,
       "minimum_stock": 20,
       "is_active": 1
@@ -13,82 +13,9 @@
       "name": "5-Gallon Purified Water Refill (Slim Container)",
       "category": "Refill",
       "unit": "5-Gal Slim",
-      "unit_price": 3000,
+      "unit_price": 25,
       "tracks_stock": 1,
       "minimum_stock": 20,
-      "is_active": 1
-    }
-    ,
-    {
-      "name": "5-Gallon Alkaline Water Refill",
-      "category": "Refill",
-      "unit": "5-Gal Jug",
-      "unit_price": 4500,
-      "tracks_stock": 1,
-      "minimum_stock": 15,
-      "is_active": 1
-    },
-    {
-      "name": "5-Gallon Mineral Water Refill",
-      "category": "Refill",
-      "unit": "5-Gal Jug",
-      "unit_price": 3500,
-      "tracks_stock": 1,
-      "minimum_stock": 15,
-      "is_active": 1
-    },
-    {
-      "name": "Bottled Water 500ml (Pack of 24)",
-      "category": "Bottled Water",
-      "unit": "Case/24",
-      "unit_price": 18000,
-      "tracks_stock": 1,
-      "minimum_stock": 10,
-      "is_active": 1
-    },
-    {
-      "name": "Bottled Water 350ml (Pack of 24)",
-      "category": "Bottled Water",
-      "unit": "Case/24",
-      "unit_price": 14000,
-      "tracks_stock": 1,
-      "minimum_stock": 10,
-      "is_active": 1
-    },
-    {
-      "name": "5-Gallon Blue Slim Container with Handle (New)",
-      "category": "Container",
-      "unit": "Piece",
-      "unit_price": 22000,
-      "tracks_stock": 1,
-      "minimum_stock": 8,
-      "is_active": 1
-    },
-    {
-      "name": "5-Gallon Blue Round Container (New)",
-      "category": "Container",
-      "unit": "Piece",
-      "unit_price": 24000,
-      "tracks_stock": 1,
-      "minimum_stock": 8,
-      "is_active": 1
-    },
-    {
-      "name": "Manual Hand Water Dispenser Pump",
-      "category": "Accessory",
-      "unit": "Piece",
-      "unit_price": 12000,
-      "tracks_stock": 1,
-      "minimum_stock": 5,
-      "is_active": 1
-    },
-    {
-      "name": "Sanitary Container Caps & Heat-Shrink Seals (Pack of 50)",
-      "category": "Accessory",
-      "unit": "Pack/50",
-      "unit_price": 4500,
-      "tracks_stock": 1,
-      "minimum_stock": 12,
       "is_active": 1
     }
   ],
@@ -100,38 +27,6 @@
     {
       "product_id": 2,
       "qty": 50
-    },
-    {
-      "product_id": 3,
-      "qty": 25
-    },
-    {
-      "product_id": 4,
-      "qty": 30
-    },
-    {
-      "product_id": 5,
-      "qty": 18
-    },
-    {
-      "product_id": 6,
-      "qty": 15
-    },
-    {
-      "product_id": 7,
-      "qty": 12
-    },
-    {
-      "product_id": 8,
-      "qty": 14
-    },
-    {
-      "product_id": 9,
-      "qty": 10
-    },
-    {
-      "product_id": 10,
-      "qty": 25
     }
   ]
 }

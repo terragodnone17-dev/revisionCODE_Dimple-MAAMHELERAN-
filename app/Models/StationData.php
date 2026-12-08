@@ -17,6 +17,7 @@ final class StationData
         'Container_Ledger' => 'container_entry_id',
         'Inventory_Movements' => 'movement_id',
         'Delivery_Riders' => 'rider_id',
+        'Rider_Bonus_Settings' => 'setting_id',
         'Delivery_Trips' => 'trip_id',
         'Delivery_Trip_Orders' => 'trip_order_id',
         'Expenses' => 'expense_id',
@@ -83,6 +84,29 @@ final class StationData
                 }
             }
         }
+        if ($table === 'Rider_Bonus_Settings') {
+            abort_unless($action === 'insert' && is_int($row['target_qty'] ?? null)
+                && $row['target_qty'] >= 1 && $row['target_qty'] <= 1000000
+                && is_int($row['rate_centavos'] ?? null)
+                && $row['rate_centavos'] >= 0 && $row['rate_centavos'] <= 1000000,
+                422, 'Enter a valid delivery quantity and bonus rate.');
+            unset($row['cap_qty']);
+        }
+        if ($table === 'Delivery_Trips') {
+            abort_if(array_intersect(array_keys($row), ['bonus_date', 'bonus_target_qty', 'bonus_rate_centavos', 'bonus_cap_qty']),
+                422, 'Trip bonus settings are assigned during reconciliation.');
+            if ($action === 'update' && ($row['trip_status'] ?? null) === 'reconciled') {
+                $trip = $query->clone()->where($key, $change['id'] ?? null)->first();
+                abort_unless($trip && $trip->trip_status === 'dispatched', 422, 'This trip has already been closed.');
+                $date = now('Asia/Manila')->toDateString();
+                $dailyRule = $query->clone()->where('rider_id', $trip->rider_id)->where('bonus_date', $date)
+                    ->orderBy('trip_id')->first();
+                $settings = DB::table('Rider_Bonus_Settings')->latest('setting_id')->first();
+                $row['bonus_date'] = $date;
+                $row['bonus_target_qty'] = $dailyRule->bonus_target_qty ?? $settings->target_qty ?? 20;
+                $row['bonus_rate_centavos'] = $dailyRule->bonus_rate_centavos ?? $settings->rate_centavos ?? 500;
+            }
+        }
         if ($action === 'insert') {
             abort_unless(isset($row[$key]) && is_int($row[$key]) && $row[$key] > 0, 422, 'Record ID is required.');
             if (in_array($table, ['Audit_Logs', 'Inventory_Movements'], true)) {
@@ -93,6 +117,24 @@ final class StationData
                     (($row['payment_status'] ?? null) === 'unpaid_pending_cod' && ($row['order_type'] ?? null) === 'Delivery'),
                     422, 'Use cash or delivery COD for new orders.');
             }
+            if ($table === 'Cash_Refunds') {
+                $amount = $row['amount'] ?? null;
+                abort_unless(is_int($amount) && $amount > 0, 422, 'Enter a positive cash refund.');
+                $orderId = $row['order_id'] ?? null;
+                $paymentId = $row['payment_id'] ?? null;
+                $cashReceipts = DB::table('Payments')->whereIn('transaction_type', ['cash_sale', 'delivery_cod']);
+                if ($paymentId !== null) {
+                    $payment = $cashReceipts->clone()->where('payment_id', $paymentId)->first();
+                    abort_unless($payment && $payment->order_id === $orderId, 422, 'Select the original cash receipt for this refund.');
+                    $paidBack = $query->clone()->where('payment_id', $paymentId)->sum('amount');
+                    abort_if($amount > $payment->amount - $paidBack, 422, 'The refund exceeds the cash remaining on this receipt.');
+                }
+                if ($orderId !== null) {
+                    $collected = $cashReceipts->where('order_id', $orderId)->sum('amount');
+                    $paidBack = $query->clone()->where('order_id', $orderId)->sum('amount');
+                    abort_if($amount > $collected - $paidBack, 422, 'The refund exceeds the cash remaining on this order.');
+                }
+            }
             if ($table === 'Payments') {
                 abort_if(in_array($row['transaction_type'] ?? null, ['account_collection', 'container_deposit'], true),
                     422, 'Credit collections and unverified deposits are disabled.');
@@ -102,8 +144,21 @@ final class StationData
                 abort_unless(is_int($amount) && is_int($tendered) && is_int($changeDue)
                     && $amount >= 0 && $tendered >= $amount && $changeDue === $tendered - $amount,
                     422, 'Enter valid cash tendered and change amounts.');
+                if (($row['transaction_type'] ?? null) === 'delivery_cod' && isset($row['order_id'])) {
+                    $order = DB::table('Orders')->where('order_id', $row['order_id'])->first();
+                    abort_unless($order && $order->order_type === 'Delivery' &&
+                        !in_array($order->order_status, ['cancelled', 'voided'], true),
+                        422, 'Select an eligible delivery order.');
+                    $alreadyCollected = $query->clone()->where('order_id', $row['order_id'])
+                        ->whereIn('transaction_type', ['cash_sale', 'delivery_cod'])->sum('amount');
+                    abort_if($amount > $order->total_amount - $alreadyCollected,
+                        422, 'The cash received exceeds the remaining COD balance.');
+                }
             }
             if ($table === 'Order_Items') {
+                if (($row['swap_type'] ?? null) === 'new_purchase') {
+                    $row['swap_type'] = 'purchase_new';
+                }
                 abort_unless(is_int($row['quantity'] ?? null) && $row['quantity'] > 0,
                     422, 'Order quantity must be a positive whole number.');
                 $price = $row['unit_price_at_sale'] ?? null;
@@ -117,8 +172,13 @@ final class StationData
                 abort_unless(is_int($productId) && is_int($quantity) && $quantity > 0, 422, 'Enter a positive whole stock quantity.');
                 abort_unless(is_string($row['reason'] ?? null) && trim($row['reason']) !== '', 422, 'Enter a stock movement reason.');
                 if (in_array($row['movement_type'] ?? null, ['production_refill', 'empty_manual_sub'], true)) {
-                    $returned = DB::table('Container_Ledger')->whereIn('movement_type', ['swap_1to1', 'return_received'])->sum('qty_returned');
-                    $reversed = DB::table('Container_Ledger')->where('movement_type', 'manual_adjustment')->whereNotNull('order_id')->sum('qty_issued');
+                    $deliveryOrders = DB::table('Orders')->select('order_id')->where('order_type', 'Delivery');
+                    $walkInSwaps = DB::table('Container_Ledger')->where('movement_type', 'swap_1to1')
+                        ->where(fn ($swaps) => $swaps->whereNull('order_id')->orWhereNotIn('order_id', $deliveryOrders))
+                        ->sum('qty_returned');
+                    $returned = $walkInSwaps + DB::table('Container_Ledger')->where('movement_type', 'return_received')->sum('qty_returned');
+                    $reversed = DB::table('Container_Ledger')->where('movement_type', 'manual_adjustment')
+                        ->whereNotIn('order_id', $deliveryOrders)->sum('qty_issued');
                     $damaged = DB::table('Container_Ledger')->where('movement_type', 'damaged')->selectRaw('COALESCE(SUM(CASE WHEN qty_returned > 0 THEN qty_returned ELSE 1 END), 0) AS units')->value('units');
                     $added = $query->clone()->whereIn('movement_type', ['empty_return', 'empty_manual_add'])->sum('quantity');
                     $used = $query->clone()->whereIn('movement_type', ['production_refill', 'empty_manual_sub'])->sum('quantity');

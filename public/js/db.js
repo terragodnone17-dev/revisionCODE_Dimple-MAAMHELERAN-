@@ -34,6 +34,7 @@ class StationDatabase extends StationReadModel {
       Customer_Account_Ledger: "entry_id", Container_Ledger: "container_entry_id",
       Inventory_Movements: "movement_id", Delivery_Riders: "rider_id",
       Delivery_Trips: "trip_id", Delivery_Trip_Orders: "trip_order_id",
+      Rider_Bonus_Settings: "setting_id",
       Expenses: "expense_id", Cash_Closings: "closing_id", Audit_Logs: "log_id",
       Backup_History: "backup_id",
     };

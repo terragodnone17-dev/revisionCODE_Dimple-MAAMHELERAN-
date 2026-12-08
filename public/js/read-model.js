@@ -31,6 +31,11 @@ class StationReadModel {
     const cLedger = await this.getAll('Container_Ledger');
     const pList = await this.getAll('Products');
     const movements = await this.getAll('Inventory_Movements');
+    const deliveryOrders = new Set((await this.getAll('Orders'))
+      .filter(order => order.order_type === 'Delivery').map(order => order.order_id));
+    const reconciledTrips = (await this.getAll('Delivery_Trips'))
+      .filter(trip => trip.trip_status === 'reconciled');
+    const tripUnreturned = reconciledTrips.reduce((sum, trip) => sum + Number(trip.unreturned_containers ?? 0), 0);
 
     let customerHeld = 0;
     const customers = await this.getAll('Customers');
@@ -43,29 +48,29 @@ class StationReadModel {
     }
 
     let emptyAtStation = 45;
-    let damaged = 6;
+    let damaged = 6 + reconciledTrips.reduce((sum, trip) => sum + Number(trip.damaged_containers ?? 0), 0);
     let lost = 0;
     for (const row of cLedger) {
-      if (row.movement_type === 'swap_1to1' || row.movement_type === 'return_received') {
+      if ((row.movement_type === 'swap_1to1' && !deliveryOrders.has(row.order_id)) || row.movement_type === 'return_received') {
         emptyAtStation += Number(row.qty_returned || 0);
       }
-      if (row.movement_type === 'manual_adjustment' && row.order_id) {
+      if (row.movement_type === 'manual_adjustment' && row.order_id && !deliveryOrders.has(row.order_id)) {
         emptyAtStation -= Number(row.qty_issued || 0);
       }
       if (row.movement_type === 'damaged') {
         const quantity = Number(row.qty_returned || 1);
         damaged += quantity;
-        emptyAtStation = Math.max(0, emptyAtStation - quantity);
+        emptyAtStation -= quantity;
       }
     }
 
     for (const m of movements) {
       if (m.movement_type === 'production_refill') {
-        emptyAtStation = Math.max(0, emptyAtStation - Number(m.quantity));
+        emptyAtStation -= Number(m.quantity);
       } else if (m.movement_type === 'empty_return' || m.movement_type === 'empty_manual_add') {
         emptyAtStation += Number(m.quantity);
       } else if (m.movement_type === 'empty_manual_sub') {
-        emptyAtStation = Math.max(0, emptyAtStation - Number(m.quantity));
+        emptyAtStation -= Number(m.quantity);
       } else if (m.movement_type === 'container_damage') {
         damaged += Number(m.quantity);
       } else if (m.movement_type === 'damage' || m.movement_type === 'loss') {
@@ -91,6 +96,7 @@ class StationReadModel {
       emptyAtStation: Math.max(0, emptyAtStation),
       customerHeld: Math.max(0, customerHeld),
       damaged,
+      tripUnreturned,
       lost,
       damagedLost: damaged + lost
     };

@@ -178,7 +178,7 @@ final class StationController
             abort_unless(is_array($tables), 422, 'Invalid station backup.');
             DB::transaction(function () use ($tables) {
                 foreach (StationData::KEYS as $table => $key) {
-                    $rows = $tables[$table] ?? ($table === 'Cash_Refunds' ? [] : null);
+                    $rows = $tables[$table] ?? (in_array($table, ['Cash_Refunds', 'Rider_Bonus_Settings'], true) ? [] : null);
                     abort_unless(is_array($rows) && array_is_list($rows), 422, 'Backup is missing a valid '.$table.' table.');
                     $columns = $this->data->columns($table);
                     foreach ($rows as $record) {

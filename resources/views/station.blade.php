@@ -759,10 +759,19 @@
                     </div>
                     <div>
                       <label
+                        for="pos-customer-select"
                         class="form-label"
                         style="font-size: 11.5px; margin-bottom: 2px"
                         >Customer</label
                       >
+                      <input
+                        id="pos-customer-search"
+                        type="search"
+                        class="form-input pos-customer-search"
+                        aria-label="Search customers by name or phone"
+                        placeholder="Search name or phone"
+                        autocomplete="off"
+                      />
                       <div style="display: flex; gap: 4px">
                         <select
                           id="pos-customer-select"
@@ -1095,6 +1104,9 @@
                   Register Customer
                 </button>
               </div>
+              <div style="padding: 0 16px 12px">
+                <input id="customer-search" type="search" class="form-input" aria-label="Search customers and ledger balances" placeholder="Search name, phone, address, or type" />
+              </div>
               <div class="table-responsive">
                 <table class="data-table">
                   <thead>
@@ -1220,6 +1232,7 @@
                   >
                     0
                   </div>
+                  <div style="font-size: 12px; color: #caf0f8">Trip unreturned recorded: <span id="inv-cnt-trip-unreturned">0</span></div>
                 </div>
                 <div
                   style="
@@ -1333,6 +1346,31 @@
                     <!-- Riders rendered here -->
                   </tbody>
                 </table>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3 class="card-title">Rider Delivery Bonus</h3>
+              </div>
+              <div style="padding: 16px">
+                <form id="rider-bonus-form">
+                  <div class="form-group">
+                    <label class="form-label" for="rider-bonus-target">Daily qualifying quantity</label>
+                    <input id="rider-bonus-target" class="form-input" type="number" min="1" max="1000000" step="1" required />
+                  </div>
+                  <div class="form-group">
+                    <label class="form-label" for="rider-bonus-rate">Bonus per item (₱)</label>
+                    <input id="rider-bonus-rate" class="form-input" type="number" min="0" max="10000" step="0.01" required />
+                  </div>
+                  <p>The bonus pays for each full group of the qualifying quantity delivered that day. The first reconciled trip sets the rider's rule for the day.</p>
+                  <button type="submit" class="btn btn-primary btn-sm">Save Bonus Settings</button>
+                </form>
+                <div class="form-group" style="margin-top: 16px">
+                  <label class="form-label" for="rider-bonus-date">Daily bonus statement date</label>
+                  <input type="date" id="rider-bonus-date" class="form-input" />
+                </div>
+                <div id="rider-bonus-daily" class="table-responsive"></div>
               </div>
             </div>
 

@@ -50,6 +50,11 @@
               autocomplete="current-password"
             />
           </div>
+          <div class="form-group" hidden>
+            <label class="form-label" for="login-replacement">New Administrator Password</label>
+            <input id="login-replacement" type="password" class="form-input"
+              minlength="8" maxlength="72" autocomplete="new-password" />
+          </div>
           <button
             type="submit"
             id="btn-login-submit"
@@ -754,10 +759,19 @@
                     </div>
                     <div>
                       <label
+                        for="pos-customer-select"
                         class="form-label"
                         style="font-size: 11.5px; margin-bottom: 2px"
                         >Customer</label
                       >
+                      <input
+                        id="pos-customer-search"
+                        type="search"
+                        class="form-input pos-customer-search"
+                        aria-label="Search customers by name or phone"
+                        placeholder="Search name or phone"
+                        autocomplete="off"
+                      />
                       <div style="display: flex; gap: 4px">
                         <select
                           id="pos-customer-select"
@@ -875,7 +889,7 @@
                           Physical Cash
                         </button>
                         <button
-                          id="pos-pay-credit-btn"
+                          id="pos-pay-cod-btn"
                           class="btn btn-secondary btn-sm"
                           style="flex: 1"
                         >
@@ -926,7 +940,7 @@
 
                     <!-- Credit Sale Notice -->
                     <div
-                      id="pos-credit-notice"
+                      id="pos-cod-notice"
                       style="
                         display: none;
                         font-size: 12px;
@@ -984,11 +998,11 @@
                     style="width: 150px"
                   >
                     <option value="all">All Statuses</option>
-                    <option value="Pending">Pending</option>
-                    <option value="Preparing">Preparing</option>
-                    <option value="Dispatched">Dispatched</option>
-                    <option value="Completed">Completed</option>
-                    <option value="Cancelled">Cancelled</option>
+                    <option value="pending">Pending</option>
+                    <option value="preparing">Preparing</option>
+                    <option value="dispatched">Dispatched</option>
+                    <option value="completed">Completed</option>
+                    <option value="cancelled">Cancelled</option><option value="voided">Voided</option>
                   </select>
                 </div>
               </div>
@@ -1089,6 +1103,9 @@
                   </svg>
                   Register Customer
                 </button>
+              </div>
+              <div style="padding: 0 16px 12px">
+                <input id="customer-search" type="search" class="form-input" aria-label="Search customers and ledger balances" placeholder="Search name, phone, address, or type" />
               </div>
               <div class="table-responsive">
                 <table class="data-table">
@@ -1215,6 +1232,7 @@
                   >
                     0
                   </div>
+                  <div style="font-size: 12px; color: #caf0f8">Trip unreturned recorded: <span id="inv-cnt-trip-unreturned">0</span></div>
                 </div>
                 <div
                   style="
@@ -1331,6 +1349,31 @@
               </div>
             </div>
 
+            <div class="card">
+              <div class="card-header">
+                <h3 class="card-title">Rider Delivery Bonus</h3>
+              </div>
+              <div style="padding: 16px">
+                <form id="rider-bonus-form">
+                  <div class="form-group">
+                    <label class="form-label" for="rider-bonus-target">Daily qualifying quantity</label>
+                    <input id="rider-bonus-target" class="form-input" type="number" min="1" max="1000000" step="1" required />
+                  </div>
+                  <div class="form-group">
+                    <label class="form-label" for="rider-bonus-rate">Bonus per item (₱)</label>
+                    <input id="rider-bonus-rate" class="form-input" type="number" min="0" max="10000" step="0.01" required />
+                  </div>
+                  <p>The bonus pays for each full group of the qualifying quantity delivered that day. The first reconciled trip sets the rider's rule for the day.</p>
+                  <button type="submit" class="btn btn-primary btn-sm">Save Bonus Settings</button>
+                </form>
+                <div class="form-group" style="margin-top: 16px">
+                  <label class="form-label" for="rider-bonus-date">Daily bonus statement date</label>
+                  <input type="date" id="rider-bonus-date" class="form-input" />
+                </div>
+                <div id="rider-bonus-daily" class="table-responsive"></div>
+              </div>
+            </div>
+
             <!-- Delivery Trips & COD Remittance -->
             <div class="card">
               <div class="card-header">
@@ -1432,7 +1475,7 @@
                   "
                 >
                   Expected Cash = Opening Float + Cash Sales Received + Accepted
-                  Rider COD + Cash Account Collections + Container Deposits -
+                  Rider COD + Verified Container Deposits -
                   Cash Refunds - Drawer-Paid Expenses
                 </div>
               </div>
@@ -1710,6 +1753,8 @@
                       Station Expenses Report
                     </option>
                     <option value="cash_closing">Daily Cash Closing</option>
+                    <option value="order_status">Order Status</option>
+                    <option value="stock_movements">Inventory Stock Movements</option>
                   </select>
                 </div>
                 <div>
