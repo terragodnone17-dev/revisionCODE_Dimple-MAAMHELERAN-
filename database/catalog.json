@@ -4,7 +4,7 @@
       "name": "5-Gallon Purified Water Refill (Round Container)",
       "category": "Refill",
       "unit": "5-Gal Round",
-      "unit_price": 30,
+      "unit_price": 3000,
       "tracks_stock": 1,
       "minimum_stock": 20,
       "is_active": 1

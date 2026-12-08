@@ -182,7 +182,7 @@ final class StationData
                     $damaged = DB::table('Container_Ledger')->where('movement_type', 'damaged')->selectRaw('COALESCE(SUM(CASE WHEN qty_returned > 0 THEN qty_returned ELSE 1 END), 0) AS units')->value('units');
                     $added = $query->clone()->whereIn('movement_type', ['empty_return', 'empty_manual_add'])->sum('quantity');
                     $used = $query->clone()->whereIn('movement_type', ['production_refill', 'empty_manual_sub'])->sum('quantity');
-                    abort_if($quantity > 45 + $returned + $added - $reversed - $damaged - $used,
+                    abort_if($quantity > $returned + $added - $reversed - $damaged - $used,
                         422, 'There are not enough empty containers for this movement.');
                 }
             }

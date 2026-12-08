@@ -47,8 +47,8 @@ class StationReadModel {
       customerHeld += (Number(row.qty_issued) || 0) - (Number(row.qty_returned) || 0);
     }
 
-    let emptyAtStation = 45;
-    let damaged = 6 + reconciledTrips.reduce((sum, trip) => sum + Number(trip.damaged_containers ?? 0), 0);
+    let emptyAtStation = 0;
+    let damaged = reconciledTrips.reduce((sum, trip) => sum + Number(trip.damaged_containers ?? 0), 0);
     let lost = 0;
     for (const row of cLedger) {
       if ((row.movement_type === 'swap_1to1' && !deliveryOrders.has(row.order_id)) || row.movement_type === 'return_received') {
