@@ -1726,6 +1726,7 @@
                     <option value="delivery_cod">
                       Delivery &amp; COD Remittance Summary
                     </option>
+                    <option value="rider_bonuses">Rider Delivery Bonuses</option>
                     <option value="expenses_report">
                       Station Expenses Report
                     </option>

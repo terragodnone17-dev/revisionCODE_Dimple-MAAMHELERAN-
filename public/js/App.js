@@ -1981,16 +1981,20 @@ class WRSMSApp {
     return table;
   }
 
-  async refreshDailyRiderBonuses() {
+  async getRiderBonusReportData() {
     const db = window.wrsmsDB;
+    return Promise.all(
+      ["Delivery_Trips", "Delivery_Riders", "Delivery_Trip_Orders", "Orders"].map(table => db.getAll(table)),
+    );
+  }
+
+  async refreshDailyRiderBonuses() {
     const dateInput = document.getElementById("rider-bonus-date");
     if (!dateInput.value) {
       dateInput.value = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Manila" }).format(new Date());
     }
     const date = dateInput.value;
-    const [trips, riders, tripOrders, orders] = await Promise.all(
-      ["Delivery_Trips", "Delivery_Riders", "Delivery_Trip_Orders", "Orders"].map(table => db.getAll(table)),
-    );
+    const [trips, riders, tripOrders, orders] = await this.getRiderBonusReportData();
     if (date !== dateInput.value) return;
     document.getElementById("rider-bonus-daily").replaceChildren(
       this.renderRiderBonusStatement(trips, riders, tripOrders, orders, date, date),
@@ -3398,7 +3402,14 @@ class WRSMSApp {
     const startDate = document.getElementById("report-start-date").value;
     const endDate = document.getElementById("report-end-date").value;
 
+    if (startDate && endDate && startDate > endDate) {
+      this.showToast("Start Date must be on or before End Date.", "warning");
+      document.getElementById("report-end-date").focus();
+      return;
+    }
+
     const target = document.getElementById("report-render-target");
+    delete target.dataset.reportType;
     target.innerHTML = `<div style="text-align: center; padding: 30px;">Generating ${reportType} report...</div>`;
 
     if (reportType === "sales_summary") {
@@ -3409,6 +3420,8 @@ class WRSMSApp {
       await this.generateContainerLedgerReport();
     } else if (reportType === "delivery_cod") {
       await this.generateDeliveryCodReport(startDate, endDate);
+    } else if (reportType === "rider_bonuses") {
+      await this.generateRiderBonusesReport(startDate, endDate);
     } else if (reportType === "expenses_report") {
       await this.generateExpensesReport(startDate, endDate);
     } else if (reportType === "cash_closing") {
@@ -3444,6 +3457,7 @@ class WRSMSApp {
         for (const value of values) row.insertCell().textContent = value ?? "—";
       }
     }
+    target.dataset.reportType = reportType;
   }
 
   async generateCashClosingReport(startDate, endDate) {
@@ -3788,6 +3802,18 @@ class WRSMSApp {
     );
   }
 
+  async generateRiderBonusesReport(startDate, endDate) {
+    const [trips, riders, tripOrders, orders] = await this.getRiderBonusReportData();
+    const heading = document.createElement("h2");
+    heading.textContent = "Rider Delivery Bonuses";
+    const period = document.createElement("p");
+    period.textContent = (startDate || "Start") + " to " + (endDate || "Present");
+    const results = document.createElement("div");
+    results.className = "table-responsive";
+    results.append(this.renderRiderBonusStatement(trips, riders, tripOrders, orders, startDate, endDate));
+    document.getElementById("report-render-target").replaceChildren(heading, period, results);
+  }
+
   async generateExpensesReport(startDate, endDate) {
     const expenses = await window.wrsmsDB.getAll("Expenses");
     const filtered = expenses.filter((e) => {
@@ -3842,8 +3868,10 @@ class WRSMSApp {
 
   // Export CSV (Excel-Compatible Standard RFC 4180 with UTF-8 BOM) (FR-REP-05)
   exportCurrentReportCSV() {
-    const tables = document.querySelectorAll("#report-render-target table");
-    if (!tables.length) {
+    const target = document.getElementById("report-render-target");
+    const reportType = target.dataset.reportType;
+    const tables = target.querySelectorAll("table");
+    if (!reportType || !tables.length) {
       this.showToast("Please generate a report first.", "warning");
       return;
     }
@@ -3857,7 +3885,7 @@ class WRSMSApp {
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
-    link.download = `wrsms_report_${document.getElementById("report-type-select").value}_${DateTimeUtil.todayDateStr()}.csv`;
+    link.download = `wrsms_report_${reportType}_${DateTimeUtil.todayDateStr()}.csv`;
     link.click();
     this.showToast("Report CSV exported.", "success");
   }
