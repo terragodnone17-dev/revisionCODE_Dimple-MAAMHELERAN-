@@ -920,7 +920,39 @@ class WRSMSApp {
     const items = await window.wrsmsDB.getAll("Order_Items");
     const orderItems = items.filter((i) => i.order_id === order.order_id);
     const payments = await window.wrsmsDB.getAll("Payments");
-    const payment = payments.find((p) => p.order_id === order.order_id);
+    const orderPayments = payments.filter((payment) =>
+      payment.order_id === order.order_id &&
+      ["cash_sale", "delivery_cod"].includes(payment.transaction_type),
+    );
+    const paymentTotals = orderPayments.reduce(
+      (totals, payment) => {
+        totals.received += Number(payment.amount);
+        totals.tendered += Number(payment.cash_tendered);
+        totals.change += Number(payment.change_due);
+        return totals;
+      },
+      { received: 0, tendered: 0, change: 0 },
+    );
+    const paymentMode = order.payment_status === "unpaid_pending_cod" ||
+      orderPayments.some((payment) => payment.transaction_type === "delivery_cod") ||
+      (order.order_type === "Delivery" && orderPayments.length === 0)
+      ? "COD - Cash on Delivery"
+      : "Physical Cash";
+    const paymentStatus = {
+      unpaid_pending_cod: "Pending COD",
+      paid_cash: "Paid",
+      refunded: "Refunded",
+      voided: "Voided",
+    }[order.payment_status];
+    const reversed = ["cancelled", "voided"].includes(order.order_status) ||
+      ["refunded", "voided"].includes(order.payment_status);
+    const receiptStatus = order.order_status === "cancelled" ? "Cancelled" : paymentStatus;
+    const containerLabels = {
+      borrow_deposit: "Borrowed w/ Deposit",
+      swap_1to1: "1-to-1 Swap",
+      purchase_new: "Direct Purchase",
+      new_purchase: "Direct Purchase",
+    };
 
     let customerName = "Walk-In Guest";
     let customerAddress = "";
@@ -934,18 +966,20 @@ class WRSMSApp {
       }
     }
 
-    let itemsHtml = orderItems
-      .map(
-        (item) => `
+    const itemsHtml = orderItems
+      .map((item) => {
+        const containerLabel = containerLabels[item.swap_type];
+        return `
       <div class="receipt-row" style="margin-bottom: 4px;">
-        <span>${item.quantity}x ${item.line_total ? Currency.formatPHP(item.unit_price_at_sale) : ""}</span>
+        <span>${item.quantity}x ${Currency.formatPHP(item.unit_price_at_sale)}</span>
         <span>${Currency.formatPHP(item.line_total)}</span>
       </div>
+      ${containerLabel ? `
       <div style="font-size: 11px; color: #475569; margin-bottom: 6px;">
-        &nbsp;&nbsp;(${item.swap_type === "borrow_deposit" ? "Borrowed w/ Deposit" : item.swap_type === "swap_1to1" ? "1-to-1 Swap" : "Direct Purchase"})
-      </div>
-    `,
-      )
+        &nbsp;&nbsp;(${containerLabel})
+      </div>` : ""}
+    `;
+      })
       .join("");
 
     const container = document.getElementById("receipt-print-container");
@@ -1018,24 +1052,34 @@ class WRSMSApp {
             : ""
         }
         <div class="receipt-row" style="font-size: 15px; font-weight: bold; margin-top: 4px;">
-          <span>TOTAL DUE:</span>
+          <span>${reversed ? "ORIGINAL TOTAL:" : "ORDER TOTAL:"}</span>
           <span>${Currency.formatPHP(order.total_amount)}</span>
         </div>
         <div class="receipt-divider"></div>
         <div class="receipt-row">
           <span>Payment Mode:</span>
-          <strong>${order.payment_status === "paid_cash" ? "Physical Cash" : "COD - Cash on Delivery"}</strong>
+          <strong>${paymentMode}</strong>
         </div>
+        ${receiptStatus ? `
+        <div class="receipt-row">
+          <span>Status:</span>
+          <strong>${receiptStatus}</strong>
+        </div>` : ""}
+        ${order.payment_status === "unpaid_pending_cod" ? `
+        <div class="receipt-row">
+          <span>COD Balance:</span>
+          <strong>${Currency.formatPHP(Math.max(0, order.total_amount - paymentTotals.received))}</strong>
+        </div>` : ""}
         ${
-          payment
+          orderPayments.length
             ? `
           <div class="receipt-row">
-            <span>Cash Tendered:</span>
-            <span>${Currency.formatPHP(payment.cash_tendered)}</span>
+            <span>${reversed ? "Original Cash Tendered:" : "Cash Tendered:"}</span>
+            <span>${Currency.formatPHP(paymentTotals.tendered)}</span>
           </div>
           <div class="receipt-row">
-            <span>Change Due:</span>
-            <strong>${Currency.formatPHP(payment.change_due)}</strong>
+            <span>${reversed ? "Original Change:" : "Change Due:"}</span>
+            <strong>${Currency.formatPHP(paymentTotals.change)}</strong>
           </div>
         `
             : ""
