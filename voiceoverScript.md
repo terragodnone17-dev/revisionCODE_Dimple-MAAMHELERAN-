@@ -1,14 +1,16 @@
-Introduction
-“Meet the Aqua Nhoy Water Refilling Station Management System. It brings counter sales, inventory, and deliveries together on one computer.”
+Need to do ASAP:
 
-Point of Sale
-“At the counter, choose a refill, enter the quantity, and record the cash payment. The system calculates the change and updates tracked stock.”
+&#x09;-GitHub when cloning program error
 
-Delivery and COD Remittance
-“For deliveries, prepare the order and assign it to a rider. When they return, record the cash collected for each order and the empty containers brought back.”
+&#x09;-video asap
 
-Daily Cash Closing and Reports
-“At the end of the day, compare expected cash with the amount in the drawer. Use the reports to review station activity.”
 
-Closing
-“Aqua Nhoy W-R-M-S. From the first refill to the final cash count.”
+
+
+
+
+
+
+
+could you improve the video you created its need to be 3 minutes minimum (with a vibe of a viral advertising style) and also the voice over 
+
