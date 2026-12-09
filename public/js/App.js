@@ -954,8 +954,9 @@ class WRSMSApp {
         <div class="receipt-center">
           <h2 style="font-size: 16px; font-weight: bold; margin-bottom: 2px;">AQUA PURE WATER REFILLING</h2>
           <p style="font-size: 11px;">Station Management System &bull; Cash Counter</p>
-          <p style="font-size: 11px;">Poblacion, Station Main Terminal</p>
-          <p style="font-size: 11px;">Tel: 0917-000-1122</p>
+          <p style="font-size: 11px;"> Purok 5 Brgy, Gomez Ext, Calbayog, Samar, Station Main Terminal</p>
+          <p style="font-size: 11px;">Tel: 0919 885 5902 </p>
+          <p style="font-size: 11px;">Tel: 0917 116 3448</p>
         </div>
         <div class="receipt-divider"></div>
         <div class="receipt-row">
