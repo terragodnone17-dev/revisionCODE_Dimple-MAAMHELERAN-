@@ -169,6 +169,22 @@ final class StationData
                 abort_unless(is_int($price) && $price >= 0 && ($row['line_total'] ?? null) === $price * $row['quantity'],
                     422, 'The order line price or total is invalid.');
                 abort_if(($row['swap_type'] ?? null) === 'borrow_deposit', 422, 'New container deposits are disabled.');
+                if (!empty($row['issues_station_container'])) {
+                    $order = DB::table('Orders')->where('order_id', $row['order_id'] ?? null)->first();
+                    $product = DB::table('Products')->where('product_id', $row['product_id'] ?? null)->first();
+                    abort_unless($row['issues_station_container'] === 1 && $order?->customer_id
+                        && $product?->category === 'Refill' && ($row['swap_type'] ?? null) === 'no_container',
+                        422, 'A station container requires a refill and a registered customer.');
+                }
+            }
+            if ($table === 'Container_Ledger' && ($row['movement_type'] ?? null) === 'return_received') {
+                $customerId = $row['customer_id'] ?? null;
+                $returned = $row['qty_returned'] ?? null;
+                abort_unless(is_int($customerId) && $customerId > 0 && is_int($returned) && $returned > 0
+                    && ($row['qty_issued'] ?? null) === 0, 422, 'Enter a valid customer container return.');
+                $held = $query->clone()->where('customer_id', $customerId)
+                    ->selectRaw('COALESCE(SUM(qty_issued - qty_returned), 0) AS held')->value('held');
+                abort_if($returned > $held, 422, 'A customer return cannot exceed their Containers Held balance.');
             }
             if ($table === 'Inventory_Movements') {
                 $productId = $row['product_id'] ?? null;

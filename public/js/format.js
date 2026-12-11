@@ -15,6 +15,14 @@ const Currency = {
 
 const DateTimeUtil = {
   nowISO: () => new Date().toISOString(),
+  businessDate: (value = new Date()) => {
+    if (!value) return "";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "";
+    return date.toLocaleDateString("en-CA", {
+      timeZone: "Asia/Manila", year: "numeric", month: "2-digit", day: "2-digit",
+    });
+  },
   todayDateStr: () => {
     const d = new Date();
     const year = d.getFullYear();

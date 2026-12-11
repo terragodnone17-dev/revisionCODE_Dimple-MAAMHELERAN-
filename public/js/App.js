@@ -206,12 +206,12 @@ class WRSMSApp {
 
     // Date filtering
     const now = new Date();
-    const todayStr = DateTimeUtil.todayDateStr();
+    const todayStr = DateTimeUtil.businessDate(now);
 
     let filteredOrders = orders;
     if (range === "today") {
       filteredOrders = orders.filter(
-        (o) => o.created_at && o.created_at.startsWith(todayStr),
+        (o) => o.created_at && DateTimeUtil.businessDate(o.created_at) === todayStr,
       );
       document.getElementById("stat-sales-period").textContent = "For Today";
     } else if (range === "week") {
@@ -263,20 +263,20 @@ class WRSMSApp {
     // COD Awaiting Remittance (from dispatched delivery trips)
     const trips = await window.wrsmsDB.getAll("Delivery_Trips");
     const allTripOrders = await window.wrsmsDB.getAll("Delivery_Trip_Orders");
-    let codDue = 0;
-    for (const t of trips) {
-      if (t.trip_status === "dispatched") {
-        const myOrders = allTripOrders
-          .filter((to) => to.trip_id === t.trip_id)
-          .map((to) => orders.find((o) => o.order_id === to.order_id))
-          .filter(Boolean);
-        for (const o of myOrders) {
-          if (o.payment_status !== "paid_cash") {
-            codDue += Number(o.total_amount) || 0;
-          }
-        }
+    const activeTripIds = new Set(trips.filter(trip => trip.trip_status === "dispatched").map(trip => trip.trip_id));
+    const dispatchedOrderIds = new Set(allTripOrders
+      .filter(link => activeTripIds.has(link.trip_id) && link.delivery_result === "dispatched")
+      .map(link => link.order_id));
+    const collectedByOrder = new Map();
+    for (const payment of await window.wrsmsDB.getAll("Payments")) {
+      if (payment.transaction_type === "delivery_cod" && dispatchedOrderIds.has(payment.order_id)) {
+        collectedByOrder.set(payment.order_id, (collectedByOrder.get(payment.order_id) ?? 0) + Number(payment.amount));
       }
     }
+    const codDue = orders
+      .filter(order => dispatchedOrderIds.has(order.order_id) && order.order_status === "dispatched" &&
+        order.payment_status === "unpaid_pending_cod")
+      .reduce((sum, order) => sum + Math.max(0, order.total_amount - (collectedByOrder.get(order.order_id) ?? 0)), 0);
     document.getElementById("stat-cod-due").textContent =
       Currency.formatPHP(codDue);
 
@@ -622,6 +622,7 @@ class WRSMSApp {
               <select class="form-select pos-container-option" aria-label="Container transaction" onchange="window.wrsmsApp.updateCartSwapType(${item.product_id}, this.value)">
                 <option value="swap_1to1" ${item.swap_type === "swap_1to1" ? "selected" : ""}>1-to-1 Swap (₱0)</option>
                 <option value="purchase_new" ${item.swap_type === "purchase_new" ? "selected" : ""}>Bought New Bottle${item.category === "Refill" ? " (add bottle separately)" : ""}</option>
+                ${item.category === "Refill" ? `<option value="issue_held" ${item.swap_type === "issue_held" ? "selected" : ""}>Issue Station Container</option>` : ""}
               </select>
             `
                 : `<span style="font-size: 11px; color: var(--text-muted);">${item.unit}</span>`
@@ -746,6 +747,11 @@ class WRSMSApp {
     const customerId =
       Number(document.getElementById("pos-customer-select").value) || null;
 
+    if (cart.some(item => item.swap_type === "issue_held") && !customerId) {
+      this.showToast("Select a registered customer to issue a station container.", "warning");
+      return;
+    }
+
     // Delivery orders require a registered customer profile
     if (orderType === "Delivery" && !customerId) {
       this.showToast(
@@ -829,7 +835,8 @@ class WRSMSApp {
           quantity: item.quantity,
           unit_price_at_sale: item.unit_price,
           line_total: item.unit_price * item.quantity,
-          swap_type: item.swap_type,
+          swap_type: item.swap_type === "issue_held" ? "no_container" : item.swap_type,
+          issues_station_container: item.swap_type === "issue_held" ? 1 : 0,
           deposit_amount:
             item.swap_type === "borrow_deposit"
               ? item.deposit_per_unit * item.quantity
@@ -855,7 +862,8 @@ class WRSMSApp {
         }
 
         // Reusable Container movements (FR-INV-03, FR-INV-04)
-        if (["Refill", "Container"].includes(item.category) && item.swap_type !== "purchase_new") {
+        if (["Refill", "Container"].includes(item.category) && item.swap_type !== "purchase_new" &&
+            !(orderType === "Delivery" && item.swap_type === "issue_held")) {
           const isSwap = item.swap_type === "swap_1to1";
           const isBorrowed = item.swap_type === "borrow_deposit";
           await db.insert("Container_Ledger", {
@@ -970,7 +978,7 @@ class WRSMSApp {
 
     const itemsHtml = orderItems
       .map((item) => {
-        const containerLabel = containerLabels[item.swap_type];
+        const containerLabel = item.issues_station_container ? "Station Container" : containerLabels[item.swap_type];
         return `
       <div class="receipt-row" style="margin-bottom: 4px; gap: 8px;">
         <span style="min-width: 0; overflow-wrap: anywhere;">
@@ -1235,12 +1243,20 @@ class WRSMSApp {
 
           const containers = await db.getAll("Container_Ledger");
           for (const entry of containers.filter(row => row.order_id === orderId)) {
+            const issued = entry.qty_returned;
+            let returned = entry.qty_issued;
+            if (entry.customer_id && returned > issued) {
+              const outstanding = await db.getOutstandingContainerIssues(entry.customer_id);
+              const held = await db.getCustomerContainerBalance(entry.customer_id);
+              returned = issued + Math.min(outstanding.get(entry.container_entry_id) ?? 0, Math.max(0, held));
+            }
+            if (issued === 0 && returned === 0) continue;
             await db.insert("Container_Ledger", {
               customer_id: entry.customer_id,
               order_id: orderId,
               movement_type: "manual_adjustment",
-              qty_issued: entry.qty_returned,
-              qty_returned: entry.qty_issued,
+              qty_issued: issued,
+              qty_returned: returned,
               deposit_amount: 0,
               entry_date: now,
               notes: "Reversal of container entry #" + entry.container_entry_id + ": " + reason,
@@ -1704,7 +1720,6 @@ class WRSMSApp {
     document.getElementById("inv-cnt-empty").textContent =
       cStats.emptyAtStation;
     document.getElementById("inv-cnt-held").textContent = cStats.customerHeld;
-    document.getElementById("inv-cnt-trip-unreturned").textContent = cStats.tripUnreturned;
     document.getElementById("inv-cnt-damaged").textContent = cStats.damaged;
     document.getElementById("inv-cnt-lost").textContent = cStats.lost;
 
@@ -2605,13 +2620,25 @@ class WRSMSApp {
       const cashLabel = document.createElement("label");
       cashLabel.textContent = "Cash collected (₱), due " + Currency.formatPHP(due);
       cashLabel.append(cash);
+      const heldReturn = document.createElement("input");
+      heldReturn.type = "number";
+      heldReturn.className = "form-input recon-held-return";
+      heldReturn.min = "0";
+      heldReturn.step = "1";
+      heldReturn.value = "0";
+      heldReturn.required = true;
+      const returnLabel = document.createElement("label");
+      returnLabel.textContent = "Previously held containers returned (included in trip empties)";
+      returnLabel.append(heldReturn);
       outcome.onchange = () => {
         cash.disabled = due === 0 || outcome.value !== "delivered";
         if (cash.disabled) cash.value = "0.00";
         else cash.value = "";
+        heldReturn.disabled = outcome.value !== "delivered";
+        if (heldReturn.disabled) heldReturn.value = "0";
         updateVariance();
       };
-      row.append(name, outcome, cashLabel);
+      row.append(name, outcome, cashLabel, returnLabel);
       rows.append(row);
     }
 
@@ -2653,12 +2680,21 @@ class WRSMSApp {
     const selections = new Map([...field("recon-order-outcomes").children].map(row => {
       const delivered = row.querySelector("select").value === "delivered";
       const input = row.querySelector("input");
+      const heldReturn = row.querySelector(".recon-held-return");
+      const returned = heldReturn.disabled ? 0 : Number(heldReturn.value);
+      if (!heldReturn.checkValidity() || !Number.isSafeInteger(returned) || returned < 0) {
+        throw new Error("Enter a whole, non-negative return count for each customer.");
+      }
       const collected = input.disabled ? 0 : Currency.toCentavos(input.value);
       if (!input.checkValidity() || !Number.isSafeInteger(collected)) {
         throw new Error("Enter the cash collected for each delivered order, including zero where applicable.");
       }
-      return [Number(row.dataset.linkId), { delivered, due: Number(row.dataset.due), collected }];
+      return [Number(row.dataset.linkId), { delivered, due: Number(row.dataset.due), collected, returned }];
     }));
+    const attributedReturns = [...selections.values()].reduce((sum, selection) => sum + selection.returned, 0);
+    if (attributedReturns > emptiesReturned) {
+      throw new Error("Customer returns cannot exceed Empty Containers Returned for the trip.");
+    }
 
     await window.wrsmsDB.transaction(async db => {
       const trip = await db.getById("Delivery_Trips", tripId);
@@ -2689,18 +2725,46 @@ class WRSMSApp {
 
       const entriesByLink = new Map(entries.map(entry => [entry.link.trip_order_id, entry]));
       const remainingRemittance = remitted - allocated;
-      for (const [linkId, { delivered, collected }] of selections) {
+      for (const [linkId, { delivered, collected, returned }] of selections) {
         const { link, order, due } = entriesByLink.get(linkId);
         const items = (await db.getAll("Order_Items")).filter(item => item.order_id === order.order_id);
         await db.update("Delivery_Trip_Orders", link.trip_order_id, {
           delivery_result: delivered ? "delivered" : "failed",
           quantities_delivered: delivered ? items.reduce((sum, item) => sum + item.quantity, 0) : 0,
+          empties_returned: returned,
           notes: delivered ? "Cash remittance applied: " + Currency.formatPHP(collected) : notes,
         });
         await db.update("Orders", order.order_id, {
           order_status: delivered ? "completed" : "preparing",
           payment_status: delivered && collected >= due ? "paid_cash" : order.payment_status,
         });
+        if (delivered) {
+          if (returned > 0) {
+            await db.insert("Container_Ledger", {
+              customer_id: order.customer_id,
+              order_id: null,
+              movement_type: "return_received",
+              qty_issued: 0,
+              qty_returned: returned,
+              deposit_amount: 0,
+              entry_date: now,
+              notes: "Previously held containers returned via " + order.order_number + " on trip #" + tripId,
+            });
+          }
+          const issued = items.reduce((sum, item) => sum + (item.issues_station_container ? item.quantity : 0), 0);
+          if (issued > 0) {
+            await db.insert("Container_Ledger", {
+              customer_id: order.customer_id,
+              order_id: order.order_id,
+              movement_type: "order_issue",
+              qty_issued: issued,
+              qty_returned: 0,
+              deposit_amount: 0,
+              entry_date: now,
+              notes: "Station containers issued on delivery trip #" + tripId,
+            });
+          }
+        }
         if (collected > 0) {
           await db.insert("Payments", {
             order_id: order.order_id,
@@ -2739,14 +2803,14 @@ class WRSMSApp {
           reference_note: "Cash accepted from delivery trip #" + tripId,
         });
       }
-      if (emptiesReturned > 0) {
+      if (emptiesReturned > attributedReturns) {
         const products = await db.getAll("Products");
         const refill = products.find(product => product.category === "Refill");
         if (!refill) throw new Error("A refill product is required to record returned containers.");
         await db.insert("Inventory_Movements", {
           product_id: refill.product_id,
           movement_type: "empty_return",
-          quantity: emptiesReturned,
+          quantity: emptiesReturned - attributedReturns,
           related_order_id: null,
           reason: "Empty containers returned from delivery trip #" + tripId,
           created_at: now,
@@ -4015,11 +4079,11 @@ class WRSMSApp {
   async checkDailyBackupReminder() {
     // Prompt administrator to create backup if none created today (NFR-REL-04)
     const history = await window.wrsmsDB.getAll("Backup_History");
-    const todayStr = DateTimeUtil.todayDateStr();
+    const todayStr = DateTimeUtil.businessDate();
     const doneToday = history.some(
       (h) =>
         h.created_at &&
-        h.created_at.startsWith(todayStr) &&
+        DateTimeUtil.businessDate(h.created_at) === todayStr &&
         h.result === "success",
     );
 

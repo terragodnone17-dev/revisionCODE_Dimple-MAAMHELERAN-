@@ -124,6 +124,41 @@ class StationReadModel {
     return held;
   }
 
+  async getOutstandingContainerIssues(customerId) {
+    const ledger = await this.getAll('Container_Ledger');
+    const outstanding = new Map();
+    for (const entry of ledger) {
+      if (entry.customer_id !== customerId) continue;
+      const change = entry.qty_issued - entry.qty_returned;
+      if (change > 0) {
+        outstanding.set(entry.container_entry_id, change);
+        continue;
+      }
+      if (change === 0) continue;
+
+      // Refund reversals refer to one issue. Unattributed returns settle the oldest issue first.
+      const reversal = entry.movement_type === 'manual_adjustment'
+        && entry.order_id && /^Reversal of container entry #(\d+):/.exec(entry.notes ?? '');
+      if (reversal) {
+        const issueId = Number(reversal[1]);
+        const remaining = (outstanding.get(issueId) ?? 0) + change;
+        if (remaining > 0) outstanding.set(issueId, remaining);
+        else outstanding.delete(issueId);
+        continue;
+      }
+
+      let returned = -change;
+      for (const [issueId, remaining] of outstanding) {
+        const settled = Math.min(remaining, returned);
+        if (settled === remaining) outstanding.delete(issueId);
+        else outstanding.set(issueId, remaining - settled);
+        returned -= settled;
+        if (returned === 0) break;
+      }
+    }
+    return outstanding;
+  }
+
   async generateOrderNumber() {
     const orders = await this.getAll('Orders');
     const today = new Date();

@@ -1232,7 +1232,6 @@
                   >
                     0
                   </div>
-                  <div style="font-size: 12px; color: #caf0f8">Trip unreturned recorded: <span id="inv-cnt-trip-unreturned">0</span></div>
                 </div>
                 <div
                   style="
