@@ -113,34 +113,6 @@ class StationDatabase extends StationReadModel {
     return stationRequest("sqlite", { binary: true });
   }
 
-  async generateBackup() {
-    const name = "WRMS-" + DateTimeUtil.todayDateStr() + "-" + Date.now() + ".json";
-    await this.transaction(async db => {
-      await db.insert("Backup_History", {
-        file_path: name, created_at: DateTimeUtil.nowISO(), result: "success",
-        notes: "Laravel SQLite station backup",
-      });
-      await db.logAudit("BACKUP_CREATED", "Backup_History", name, "Administrator exported station records.");
-    });
-
-    const tables = this.snapshot.tables;
-    let sqlData = "-- Import into an initialized WRMS SQLite database.\nPRAGMA foreign_keys = ON;\nBEGIN;\n";
-    const literal = value => value == null ? "NULL" : typeof value === "number"
-      ? String(value) : "'" + String(value).replaceAll("'", "''") + "'";
-    for (const [table, rows] of Object.entries(tables)) {
-      for (const row of rows) {
-        sqlData += "INSERT INTO " + table + " (" + Object.keys(row).join(", ") + ") VALUES (" +
-          Object.values(row).map(literal).join(", ") + ");\n";
-      }
-    }
-    return {
-      fileName: name,
-      jsonData: JSON.stringify({ system: "Aqua Nhoy WRMS", exported_at: DateTimeUtil.nowISO(), tables }, null, 2),
-      sqlData: sqlData + "COMMIT;\n",
-      sqliteBinary: await this.exportBinary(),
-    };
-  }
-
   async restoreFromBackup(input) {
     const binary = input instanceof ArrayBuffer;
     const form = new FormData();

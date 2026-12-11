@@ -919,6 +919,8 @@ class WRSMSApp {
 
     const items = await window.wrsmsDB.getAll("Order_Items");
     const orderItems = items.filter((i) => i.order_id === order.order_id);
+    const products = await window.wrsmsDB.getAll("Products");
+    const productNames = new Map(products.map((product) => [product.product_id, product.name]));
     const payments = await window.wrsmsDB.getAll("Payments");
     const orderPayments = payments.filter((payment) =>
       payment.order_id === order.order_id &&
@@ -970,8 +972,11 @@ class WRSMSApp {
       .map((item) => {
         const containerLabel = containerLabels[item.swap_type];
         return `
-      <div class="receipt-row" style="margin-bottom: 4px;">
-        <span>${item.quantity}x ${Currency.formatPHP(item.unit_price_at_sale)}</span>
+      <div class="receipt-row" style="margin-bottom: 4px; gap: 8px;">
+        <span style="min-width: 0; overflow-wrap: anywhere;">
+          <strong class="receipt-product-name" style="display: block;"></strong>
+          ${item.quantity}x ${Currency.formatPHP(item.unit_price_at_sale)}
+        </span>
         <span>${Currency.formatPHP(item.line_total)}</span>
       </div>
       ${containerLabel ? `
@@ -1093,6 +1098,10 @@ class WRSMSApp {
       </div>
     `;
 
+    container.querySelectorAll(".receipt-product-name").forEach((label, index) => {
+      const { product_id: productId } = orderItems[index];
+      label.textContent = productNames.get(productId) || `Product #${productId}`;
+    });
     this.openModal("modal-receipt");
   }
 
@@ -2560,6 +2569,8 @@ class WRSMSApp {
     if (trip?.trip_status !== "dispatched") return;
     const rider = await db.getById("Delivery_Riders", trip.rider_id);
     const entries = await this.getTripReconciliationOrders(db, tripId);
+    const customers = await db.getAll("Customers");
+    const customerNames = new Map(customers.map(customer => [customer.customer_id, customer.full_name]));
     const field = id => document.getElementById(id);
     const rows = field("recon-order-outcomes");
     rows.replaceChildren();
@@ -2569,11 +2580,13 @@ class WRSMSApp {
       row.className = "form-group";
       row.dataset.linkId = link.trip_order_id;
       row.dataset.due = due;
+      const customerName = customerNames.get(order.customer_id)?.trim();
+      const orderLabel = customerName ? `${order.order_number} - ${customerName}` : order.order_number;
       const name = document.createElement("strong");
-      name.textContent = order.order_number;
+      name.textContent = orderLabel;
       const outcome = document.createElement("select");
       outcome.className = "form-select";
-      outcome.setAttribute("aria-label", order.order_number + " delivery outcome");
+      outcome.setAttribute("aria-label", orderLabel + " delivery outcome");
       for (const [value, label] of [["delivered", "Delivered"], ["failed", "Failed / reschedule"]]) {
         const option = document.createElement("option");
         option.value = value;
@@ -4021,47 +4034,6 @@ class WRSMSApp {
     }
   }
 
-  async createBackup() {
-    try {
-      const backup = await window.wrsmsDB.generateBackup();
-
-      // 1. Download JSON Backup
-      const jsonBlob = new Blob([backup.jsonData], {
-        type: "application/json",
-      });
-      const jsonLink = document.createElement("a");
-      jsonLink.href = URL.createObjectURL(jsonBlob);
-      jsonLink.download = backup.fileName;
-      jsonLink.click();
-
-      // 2. Download SQL DDL/INSERT dump
-      const sqlBlob = new Blob([backup.sqlData], { type: "text/plain" });
-      const sqlLink = document.createElement("a");
-      sqlLink.href = URL.createObjectURL(sqlBlob);
-      sqlLink.download = backup.fileName.replace(".json", ".sql");
-      setTimeout(() => sqlLink.click(), 400);
-
-      // 3. Download genuine binary SQLite .sqlite file (openable directly in DB Browser for SQLite)
-      if (backup.sqliteBinary) {
-        const sqliteBlob = new Blob([backup.sqliteBinary], {
-          type: "application/x-sqlite3",
-        });
-        const sqliteLink = document.createElement("a");
-        sqliteLink.href = URL.createObjectURL(sqliteBlob);
-        sqliteLink.download = backup.fileName.replace(".json", ".sqlite");
-        setTimeout(() => sqliteLink.click(), 800);
-      }
-
-      this.showToast(
-        `Backup created and downloaded (.json, .sql, .sqlite)!`,
-        "Success",
-      );
-      await this.renderBackupHistoryTable();
-    } catch (err) {
-      this.showToast(`Backup error: ${err.message}`, "danger");
-    }
-  }
-
   async downloadSQLiteFile() {
     try {
       const bytes = await window.wrsmsDB.exportBinary();
@@ -4074,6 +4046,12 @@ class WRSMSApp {
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (err) {
       this.showToast(`SQLite download error: ${err.message}`, "danger");
+    }
+    try {
+      await window.wrsmsDB.reload();
+      await this.renderBackupHistoryTable();
+    } catch (err) {
+      this.showToast(`Could not refresh backup history: ${err.message}`, "warning");
     }
   }
 
@@ -4562,11 +4540,10 @@ class WRSMSApp {
 
     // Backup & Restore
     document
-      .getElementById("btn-create-backup-now")
-      .addEventListener("click", () => this.createBackup());
-    document
       .getElementById("btn-download-sqlite")
-      .addEventListener("click", () => this.downloadSQLiteFile());
+      .addEventListener("click", (event) =>
+        this.runSaveAction(event.currentTarget, () => this.downloadSQLiteFile()),
+      );
     const fileInput = document.getElementById("backup-file-input");
     const restoreBtn = document.getElementById("btn-restore-backup-now");
     fileInput.addEventListener("change", () => {
