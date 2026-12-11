@@ -1848,34 +1848,14 @@
                     margin-bottom: 16px;
                   "
                 >
-                  Export an offline snapshot of all 16 relational tables in
-                  JSON, SQLite INSERT statements (.sql), and direct
-                  binary SQLite database (.sqlite). Store backups on a secure
-                  local drive or removable USB storage.
+                  Download an offline snapshot of the station database as a
+                  SQLite file (.sqlite). Store backups on a secure local drive
+                  or removable USB storage.
                 </p>
-                <button
-                  id="btn-create-backup-now"
-                  class="btn btn-primary"
-                  style="width: 100%"
-                >
-                  <svg
-                    width="16"
-                    height="16"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                  >
-                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                    <polyline points="7 10 12 15 17 10"></polyline>
-                    <line x1="12" y1="15" x2="12" y2="3"></line>
-                  </svg>
-                  Create Local Backup File Now
-                </button>
                 <button
                   id="btn-download-sqlite"
                   class="btn btn-secondary"
-                  style="width: 100%; margin-top: 8px"
+                  style="width: 100%"
                 >
                   Download SQLite File
                 </button>

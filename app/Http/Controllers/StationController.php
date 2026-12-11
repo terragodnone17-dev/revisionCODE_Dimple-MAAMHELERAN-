@@ -130,13 +130,22 @@ final class StationController
     public function sqlite(Request $request)
     {
         $this->admin($request);
-        $path = tempnam(sys_get_temp_dir(), 'wrms-');
-        abort_if($path === false, 500, 'Could not create a temporary backup.');
+        $createdAt = now();
+        $filename = 'WRMS-'.$createdAt->toDateString().'.sqlite';
+        $path = false;
+        $handle = false;
         try {
+            $path = tempnam(sys_get_temp_dir(), 'wrms-');
+            abort_if($path === false, 500, 'Could not create a temporary backup.');
             DB::statement('VACUUM INTO ?', [$path]);
             $handle = fopen($path, 'rb');
             abort_if($handle === false, 500, 'Could not read the SQLite backup.');
-            $this->data->audit('BACKUP_CREATED', 'Database', 'WRMS.sqlite', 'Administrator exported a SQLite station backup.');
+            $stat = fstat($handle);
+            abort_if($stat === false, 500, 'Could not determine the SQLite backup size.');
+            $limit = $this->backupLimitKiB();
+            abort_if($stat['size'] > $limit * 1024, 422,
+                'The database exceeds the current restore limit of '.number_format($limit).' KiB. No backup was downloaded.');
+            $this->recordBackupAttempt($filename, $createdAt->toISOString(), 'success', 'Administrator exported a SQLite station backup.');
             return response()->streamDownload(function () use ($handle, $path) {
                 try {
                     fpassthru($handle);
@@ -144,19 +153,59 @@ final class StationController
                     fclose($handle);
                     unlink($path);
                 }
-            }, 'WRMS.sqlite', ['Content-Type' => 'application/x-sqlite3', 'Cache-Control' => 'no-store']);
+            }, $filename, ['Content-Type' => 'application/x-sqlite3', 'Cache-Control' => 'no-store']);
         } catch (\Throwable $error) {
-            unlink($path);
-            $this->data->audit('BACKUP_FAILED', 'Database', 'WRMS.sqlite', 'SQLite export failed.');
+            if (is_resource($handle)) {
+                fclose($handle);
+            }
+            if ($path !== false) {
+                unlink($path);
+            }
+            $note = $error instanceof \Symfony\Component\HttpKernel\Exception\HttpException
+                ? $error->getMessage()
+                : 'SQLite export failed.';
+            try {
+                $this->recordBackupAttempt($filename, $createdAt->toISOString(), 'failed', $note);
+            } catch (\Throwable $historyError) {
+                report($historyError);
+            }
             throw $error;
         }
+    }
+
+    private function backupLimitKiB(): int
+    {
+        $limit = 20 * 1024;
+        $uploadLimit = ini_parse_quantity((string) ini_get('upload_max_filesize'));
+        $postLimit = ini_parse_quantity((string) ini_get('post_max_size'));
+        if ($uploadLimit > 0) {
+            $limit = min($limit, intdiv($uploadLimit, 1024));
+        }
+        if ($postLimit > 0) {
+            // Reserve space for the multipart form fields and headers.
+            $limit = min($limit, max(0, intdiv($postLimit, 1024) - 64));
+        }
+        return $limit;
+    }
+
+    private function recordBackupAttempt(string $filename, string $createdAt, string $result, string $note): void
+    {
+        DB::transaction(function () use ($filename, $createdAt, $result, $note) {
+            DB::table('Backup_History')->insert([
+                'file_path' => $filename,
+                'created_at' => $createdAt,
+                'result' => $result,
+                'notes' => $note,
+            ]);
+            $this->data->audit($result === 'success' ? 'BACKUP_CREATED' : 'BACKUP_FAILED', 'Database', $filename, $note);
+        });
     }
 
     public function restore(Request $request)
     {
         $this->admin($request);
         try {
-            $request->validate(['backup' => 'required|file|max:20480', 'confirmed' => 'accepted']);
+            $request->validate(['backup' => 'required|file|max:'.$this->backupLimitKiB(), 'confirmed' => 'accepted']);
             $file = $request->file('backup')->getRealPath();
             $header = file_get_contents($file, false, null, 0, 16);
             if ($header === "SQLite format 3\0") {
@@ -187,7 +236,7 @@ final class StationController
                     }
                 }
                 foreach (array_reverse(array_keys(StationData::KEYS)) as $table) {
-                    if ($table !== 'Audit_Logs') {
+                    if (!in_array($table, ['Audit_Logs', 'Backup_History'], true)) {
                         DB::table($table)->delete();
                     }
                 }
@@ -204,7 +253,7 @@ final class StationController
                                 $record['payment_status'] = 'voided';
                             }
                         }
-                        if ($table === 'Audit_Logs') {
+                        if (in_array($table, ['Audit_Logs', 'Backup_History'], true)) {
                             unset($record[$key]);
                             if (DB::table($table)->where($record)->exists()) {
                                 continue;
